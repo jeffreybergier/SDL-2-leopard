@@ -26,10 +26,10 @@
 
 void SDL_SYS_GetPreferredLocales(char *buf, size_t buflen)
 {
-    @autoreleasepool {
-        NSArray *languages = NSLocale.preferredLanguages;
-        size_t numlangs = 0;
-        size_t i;
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    NSArray *languages = NSLocale.preferredLanguages;
+    size_t numlangs = 0;
+    size_t i;
 
         numlangs = (size_t)[languages count];
 
@@ -71,7 +71,7 @@ void SDL_SYS_GetPreferredLocales(char *buf, size_t buflen)
                 buflen--;
             }
         }
-    }
+    [pool release];
 }
 
 /* vi: set ts=4 sw=4 expandtab: */
