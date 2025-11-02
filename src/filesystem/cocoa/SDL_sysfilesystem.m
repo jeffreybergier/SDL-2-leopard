@@ -51,7 +51,6 @@ char *SDL_GetBasePath(void)
             /* this returns the exedir for non-bundled  and the resourceDir for bundled apps */
             base = [[bundle resourcePath] fileSystemRepresentation];
         }
-    }
     [pool release];
     return retval;
 }

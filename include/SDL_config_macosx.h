@@ -146,7 +146,7 @@
 # endif
 #endif
 
-#if (MAC_OS_X_VERSION_MAX_ALLOWED >= 1070)
+#if (MAC_OS_X_VERSION_MAX_ALLOWED >= 1050)
 #define HAVE_O_CLOEXEC 1
 #endif
 

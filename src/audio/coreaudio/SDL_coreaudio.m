@@ -509,7 +509,6 @@ static BOOL update_audio_session(_THIS, SDL_bool open, SDL_bool allow_playandrec
                 listener.device = NULL;
             }
         }
-
     [pool release];
     return YES;
 }

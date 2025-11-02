@@ -34,7 +34,7 @@
 */
 FILE *SDL_OpenFPFromBundleOrFallback(const char *file, const char *mode)
 {
-    @autoreleasepool {
+        NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
         FILE *fp = NULL;
         NSFileManager *file_manager;
         NSString *resource_path;
@@ -57,9 +57,9 @@ FILE *SDL_OpenFPFromBundleOrFallback(const char *file, const char *mode)
         } else {
             fp = fopen(file, mode);
         }
-
+        
+        [pool release];
         return fp;
-    }
 }
 
 #endif /* __APPLE__ */
