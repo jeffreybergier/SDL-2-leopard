@@ -41,6 +41,72 @@
 #define kDisplayModeNativeFlag 0x02000000
 #endif
 
+#if !defined(MAC_OS_X_VERSION_10_6) || MAC_OS_X_VERSION_MAX_ALLOWED < 1060
+#include <ApplicationServices/ApplicationServices.h>
+
+/* Define missing types */
+typedef void *CGDisplayModeRef;
+
+/* Define missing keys */
+#define kCGDisplayWidth        CFSTR("Width")
+#define kCGDisplayHeight       CFSTR("Height")
+#define kCGDisplayRefreshRate  CFSTR("RefreshRate")
+
+/* Legacy replacements using older APIs */
+static inline CFArrayRef CGDisplayCopyAllDisplayModes(CGDirectDisplayID display, CFDictionaryRef options) {
+    return CGDisplayAvailableModes(display);
+}
+
+static inline CGDisplayModeRef CGDisplayCopyDisplayMode(CGDirectDisplayID display) {
+    return (CGDisplayModeRef)CGDisplayCurrentMode(display);
+}
+
+static inline void CGDisplayModeRelease(CGDisplayModeRef mode) {
+    /* no-op */
+}
+
+static inline size_t CGDisplayModeGetWidth(CGDisplayModeRef mode) {
+    CFNumberRef num = CFDictionaryGetValue((CFDictionaryRef)mode, kCGDisplayWidth);
+    int value = 0;
+    if (num) CFNumberGetValue(num, kCFNumberIntType, &value);
+    return value;
+}
+
+static inline size_t CGDisplayModeGetHeight(CGDisplayModeRef mode) {
+    CFNumberRef num = CFDictionaryGetValue((CFDictionaryRef)mode, kCGDisplayHeight);
+    int value = 0;
+    if (num) CFNumberGetValue(num, kCFNumberIntType, &value);
+    return value;
+}
+
+static inline double CGDisplayModeGetRefreshRate(CGDisplayModeRef mode) {
+    CFNumberRef num = CFDictionaryGetValue((CFDictionaryRef)mode, kCGDisplayRefreshRate);
+    double value = 0.0;
+    if (num) CFNumberGetValue(num, kCFNumberDoubleType, &value);
+    return value;
+}
+
+static inline void CGDisplaySetDisplayMode(CGDirectDisplayID display, CGDisplayModeRef mode, CFDictionaryRef options) {
+    CGDisplaySwitchToMode(display, mode);
+}
+static inline uint32_t CGDisplayModeGetIOFlags(CGDisplayModeRef mode) {
+    CFNumberRef num = CFDictionaryGetValue((CFDictionaryRef)mode, CFSTR("IOFlags"));
+    uint32_t value = 0;
+    if (num) CFNumberGetValue(num, kCFNumberSInt32Type, &value);
+    return value;
+}
+
+static inline CFStringRef CGDisplayModeCopyPixelEncoding(CGDisplayModeRef mode) {
+    CFStringRef value = CFDictionaryGetValue((CFDictionaryRef)mode, CFSTR("PixelEncoding"));
+    return value;
+}
+
+static inline bool CGDisplayModeIsUsableForDesktopGUI(CGDisplayModeRef mode) {
+    // Always assume true; older APIs didn’t track this
+    return true;
+}
+#endif
+
 
 static int
 CG_SetError(const char *prefix, CGDisplayErr result)
@@ -125,6 +191,12 @@ GetDisplayModePixelFormat(CGDisplayModeRef vidmode)
     /* This API is deprecated in 10.11 with no good replacement (as of 10.15). */
     CFStringRef fmt = CGDisplayModeCopyPixelEncoding(vidmode);
     Uint32 pixelformat = SDL_PIXELFORMAT_UNKNOWN;
+    
+    // Some early macOS versions (10.5–10.6) return NULL here.
+    // Fallback to ARGB8888 since those systems almost always use 32-bit modes.
+    if (!fmt) {
+        return SDL_PIXELFORMAT_ARGB8888;
+    }
 
     if (CFStringCompare(fmt, CFSTR(IO32BitDirectPixels),
                         kCFCompareCaseInsensitive) == kCFCompareEqualTo) {
@@ -301,8 +373,8 @@ Cocoa_GetDisplayName(CGDirectDisplayID displayID)
 
 void
 Cocoa_InitModes(_THIS)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     CGDisplayErr result;
     CGDirectDisplayID *displays;
     CGDisplayCount numDisplays;
@@ -382,7 +454,8 @@ Cocoa_InitModes(_THIS)
         }
     }
     SDL_small_free(displays, isstack);
-}}
+    [pool drain];
+}
 
 int
 Cocoa_GetDisplayBounds(_THIS, SDL_VideoDisplay * display, SDL_Rect * rect)
@@ -431,10 +504,24 @@ Cocoa_GetDisplayUsableBounds(_THIS, SDL_VideoDisplay * display, SDL_Rect * rect)
     return 0;
 }
 
+@interface NSScreen (HACK)
+-(CGFloat)HACK_backingScaleFactor;
+@end
+@implementation NSScreen (HACK)
+-(CGFloat)HACK_backingScaleFactor;
+{
+#if MAC_OS_X_VERSION_MAX_ALLOWED >= 1070
+return [self backingScaleFactor];
+#else
+return 1.0;
+#endif
+}
+@end
+
 int
 Cocoa_GetDisplayDPI(_THIS, SDL_VideoDisplay * display, float * ddpi, float * hdpi, float * vdpi)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     const float MM_IN_INCH = 25.4f;
 
     SDL_DisplayData *data = (SDL_DisplayData *) display->driverdata;
@@ -484,7 +571,7 @@ Cocoa_GetDisplayDPI(_THIS, SDL_VideoDisplay * display, float * ddpi, float * hdp
 #endif
             {
                 // fallback for 10.7
-                scaleFactor = [screen backingScaleFactor];
+                scaleFactor = [screen HACK_backingScaleFactor];
                 displayNativeSize.width = displayNativeSize.width * scaleFactor;
                 displayNativeSize.height = displayNativeSize.height * scaleFactor;
                 break;
@@ -507,8 +594,9 @@ Cocoa_GetDisplayDPI(_THIS, SDL_VideoDisplay * display, float * ddpi, float * hdp
             *vdpi = (pixelHeight * MM_IN_INCH / displaySize.height);
         }
     }
+    [pool drain];
     return 0;
-}}
+}
 
 void
 Cocoa_GetDisplayModes(_THIS, SDL_VideoDisplay * display)
@@ -598,9 +686,15 @@ SetDisplayModeForDisplay(CGDirectDisplayID display, SDL_DisplayModeData *data)
      * identical properties), some of which might not work. See GetDisplayMode.
      */
     CGError result = kCGErrorFailure;
-    for (CFIndex i = 0; i < CFArrayGetCount(data->modes); i++) {
+    CFIndex i;
+    for (i = 0; i < CFArrayGetCount(data->modes); i++) {
         CGDisplayModeRef moderef = (CGDisplayModeRef)CFArrayGetValueAtIndex(data->modes, i);
+#if MAC_OS_X_VERSION_MAX_ALLOWED >= 1060
         result = CGDisplaySetDisplayMode(display, moderef, NULL);
+#else
+        CGDisplaySwitchToMode(display, moderef);
+        result = kCGErrorSuccess;  // pretend it succeeded
+#endif
         if (result == kCGErrorSuccess) {
             /* If this mode works, try it first next time. */
             CFArrayExchangeValuesAtIndices(data->modes, i, 0);

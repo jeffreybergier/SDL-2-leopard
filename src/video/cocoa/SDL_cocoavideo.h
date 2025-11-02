@@ -58,7 +58,11 @@ DECLARE_EVENT(KeyUp);
 DECLARE_EVENT(FlagsChanged);
 #undef DECLARE_EVENT
 
-static const NSEventMask NSEventMaskAny = NSAnyEventMask;
+#if MAC_OS_X_VERSION_MIN_REQUIRED < 1070
+static const unsigned int NSEventMaskAny = NSAnyEventMask;
+#else
+static const NSEventMask NSEventMaskAny = NSEventMaskAny;
+#endif
 
 #define DECLARE_MODIFIER_FLAG(name) static const NSUInteger NSEventModifierFlag##name = NS##name##KeyMask
 DECLARE_MODIFIER_FLAG(Shift);
@@ -79,7 +83,9 @@ DECLARE_WINDOW_MASK(Miniaturizable);
 DECLARE_WINDOW_MASK(Resizable);
 DECLARE_WINDOW_MASK(TexturedBackground);
 DECLARE_WINDOW_MASK(UnifiedTitleAndToolbar);
+#if MAC_OS_X_VERSION_MIN_REQUIRED > 1070
 DECLARE_WINDOW_MASK(FullScreen);
+#endif
 /*DECLARE_WINDOW_MASK(FullSizeContentView);*/ /* Not used, fails compile on older SDKs */
 static const unsigned int NSWindowStyleMaskUtilityWindow = NSUtilityWindowMask;
 static const unsigned int NSWindowStyleMaskDocModalWindow = NSDocModalWindowMask;
@@ -97,15 +103,26 @@ DECLARE_ALERT_STYLE(Critical);
 
 @class SDLTranslatorResponder;
 
-@interface SDL_VideoData : NSObject
-    @property (nonatomic) int allow_spaces;
-    @property (nonatomic) int trackpad_is_touch_only;
-    @property (nonatomic) unsigned int modifierFlags;
-    @property (nonatomic) void *key_layout;
-    @property (nonatomic) SDLTranslatorResponder *fieldEdit;
-    @property (nonatomic) NSInteger clipboard_count;
-    @property (nonatomic) IOPMAssertionID screensaver_assertion;
-    @property (nonatomic) SDL_mutex *swaplock;
+@interface SDL_VideoData : NSObject {
+    int allow_spaces;
+    int trackpad_is_touch_only;
+    unsigned int modifierFlags;
+    void *key_layout;
+    SDLTranslatorResponder *fieldEdit;
+    NSInteger clipboard_count;
+    IOPMAssertionID screensaver_assertion;
+    SDL_mutex *swaplock;
+}
+
+@property (nonatomic, assign) int allow_spaces;
+@property (nonatomic, assign) int trackpad_is_touch_only;
+@property (nonatomic, assign) unsigned int modifierFlags;
+@property (nonatomic, assign) void *key_layout;
+@property (nonatomic, retain) SDLTranslatorResponder *fieldEdit;
+@property (nonatomic, assign) NSInteger clipboard_count;
+@property (nonatomic, assign) IOPMAssertionID screensaver_assertion;
+@property (nonatomic, assign) SDL_mutex *swaplock;
+
 @end
 
 /* Utility functions */

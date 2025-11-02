@@ -59,8 +59,8 @@ Cocoa_GLES_LoadLibrary(_THIS, const char *path)
 
 SDL_GLContext
 Cocoa_GLES_CreateContext(_THIS, SDL_Window * window)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     SDL_GLContext context;
     SDL_WindowData *data = (__bridge SDL_WindowData *)window->driverdata;
 
@@ -87,30 +87,36 @@ Cocoa_GLES_CreateContext(_THIS, SDL_Window * window)
 #endif
 
     context = SDL_EGL_CreateContext(_this, data.egl_surface);
+    [pool drain];
     return context;
-}}
+}
 
 void
 Cocoa_GLES_DeleteContext(_THIS, SDL_GLContext context)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     SDL_EGL_DeleteContext(_this, context);
     Cocoa_GLES_UnloadLibrary(_this);
-}}
+    [pool drain];
+}
 
 int
 Cocoa_GLES_SwapWindow(_THIS, SDL_Window * window)
-{ @autoreleasepool
 {
-    return SDL_EGL_SwapBuffers(_this, ((__bridge SDL_WindowData *) window->driverdata).egl_surface);
-}}
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    int retval = SDL_EGL_SwapBuffers(_this, ((__bridge SDL_WindowData *) window->driverdata).egl_surface);
+    [pool drain];
+    return retval;
+}
 
 int
 Cocoa_GLES_MakeCurrent(_THIS, SDL_Window * window, SDL_GLContext context)
-{ @autoreleasepool
 {
-    return SDL_EGL_MakeCurrent(_this, window ? ((__bridge SDL_WindowData *) window->driverdata).egl_surface : EGL_NO_SURFACE, context);
-}}
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    int retval = SDL_EGL_MakeCurrent(_this, window ? ((__bridge SDL_WindowData *) window->driverdata).egl_surface : EGL_NO_SURFACE, context);
+    [pool drain];
+    return retval;
+}
 
 int
 Cocoa_GLES_SetupWindow(_THIS, SDL_Window * window)

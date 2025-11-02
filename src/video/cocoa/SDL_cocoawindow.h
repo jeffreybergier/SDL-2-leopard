@@ -39,7 +39,11 @@ typedef enum
     PENDING_OPERATION_MINIMIZE
 } PendingWindowOperation;
 
+#if MAC_OS_X_VERSION_MAX_ALLOWED > 1060
 @interface Cocoa_WindowListener : NSResponder <NSWindowDelegate> {
+#else
+@interface Cocoa_WindowListener : NSResponder {
+#endif
     /* SDL_WindowData owns this Listener and has a strong reference to it.
      * To avoid reference cycles, we could have either a weak or an
      * unretained ref to the WindowData. */
@@ -90,8 +94,9 @@ typedef enum
 -(void) windowDidEnterFullScreen:(NSNotification *) aNotification;
 -(void) windowWillExitFullScreen:(NSNotification *) aNotification;
 -(void) windowDidExitFullScreen:(NSNotification *) aNotification;
+#if MAC_OS_X_VERSION_MAX_ALLOWED > 1060
 -(NSApplicationPresentationOptions)window:(NSWindow *)window willUseFullScreenPresentationOptions:(NSApplicationPresentationOptions)proposedOptions;
-
+#endif
 /* See if event is in a drag area, toggle on window dragging. */
 -(BOOL) processHitTest:(NSEvent *)theEvent;
 
@@ -113,7 +118,9 @@ typedef enum
 -(void) touchesCancelledWithEvent:(NSEvent *) theEvent;
 
 /* Touch event handling */
+#if MAC_OS_X_VERSION_MAX_ALLOWED > 1070
 -(void) handleTouches:(NSTouchPhase) phase withEvent:(NSEvent*) theEvent;
+#endif
 
 @end
 /* *INDENT-ON* */
@@ -121,19 +128,34 @@ typedef enum
 @class SDLOpenGLContext;
 @class SDL_VideoData;
 
-@interface SDL_WindowData : NSObject
-    @property (nonatomic) SDL_Window *window;
-    @property (nonatomic) NSWindow *nswindow;
-    @property (nonatomic) NSView *sdlContentView;
-    @property (nonatomic) NSMutableArray *nscontexts;
-    @property (nonatomic) SDL_bool created;
-    @property (nonatomic) SDL_bool inWindowFullscreenTransition;
-    @property (nonatomic) NSInteger window_number;
-    @property (nonatomic) NSInteger flash_request;
-    @property (nonatomic) Cocoa_WindowListener *listener;
-    @property (nonatomic) SDL_VideoData *videodata;
+@interface SDL_WindowData : NSObject {
+    SDL_Window *window;
+    NSWindow *nswindow;
+    NSView *sdlContentView;
+    NSMutableArray *nscontexts;
+    SDL_bool created;
+    SDL_bool inWindowFullscreenTransition;
+    NSInteger window_number;
+    NSInteger flash_request;
+    Cocoa_WindowListener *listener;
+    SDL_VideoData *videodata;
 #if SDL_VIDEO_OPENGL_EGL
-    @property (nonatomic) EGLSurface egl_surface;
+    EGLSurface egl_surface;
+#endif
+}
+
+@property (nonatomic, assign) SDL_Window *window;
+@property (nonatomic, assign) NSWindow *nswindow;
+@property (nonatomic, assign) NSView *sdlContentView;
+@property (nonatomic, retain) NSMutableArray *nscontexts;
+@property (nonatomic, assign) SDL_bool created;
+@property (nonatomic, assign) SDL_bool inWindowFullscreenTransition;
+@property (nonatomic, assign) NSInteger window_number;
+@property (nonatomic, assign) NSInteger flash_request;
+@property (nonatomic, assign) Cocoa_WindowListener *listener;
+@property (nonatomic, assign) SDL_VideoData *videodata;
+#if SDL_VIDEO_OPENGL_EGL
+@property (nonatomic, assign) EGLSurface egl_surface;
 #endif
 @end
 

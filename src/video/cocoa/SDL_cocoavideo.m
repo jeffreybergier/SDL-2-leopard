@@ -22,10 +22,6 @@
 
 #if SDL_VIDEO_DRIVER_COCOA
 
-#if !__has_feature(objc_arc)
-#error SDL must be built with Objective-C ARC (automatic reference counting) enabled
-#endif
-
 #include "SDL.h"
 #include "SDL_endian.h"
 #include "SDL_cocoavideo.h"
@@ -34,7 +30,32 @@
 #include "SDL_cocoametalview.h"
 #include "SDL_cocoaopengles.h"
 
+// Hack for 10.5, 10.6 (no ARC)
+// TODO: Move this to SDL_internal
+#ifndef CFBridgingRetain
+#define CFBridgingRetain(obj) [(obj) retain]
+#endif
+
+#ifndef CFBridgingRelease
+#define CFBridgingRelease(obj) [(obj) release]
+#endif
+
 @implementation SDL_VideoData
+
+@synthesize allow_spaces;
+@synthesize trackpad_is_touch_only;
+@synthesize modifierFlags;
+@synthesize key_layout;
+@synthesize fieldEdit;
+@synthesize clipboard_count;
+@synthesize screensaver_assertion;
+@synthesize swaplock;
+
+- (void)dealloc
+{
+    // TODO: Do I need to release void *key_layout?
+    [super dealloc];
+}
 
 @end
 
@@ -46,19 +67,20 @@ static void Cocoa_VideoQuit(_THIS);
 
 static void
 Cocoa_DeleteDevice(SDL_VideoDevice * device)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     if (device->wakeup_lock) {
         SDL_DestroyMutex(device->wakeup_lock);
     }
     CFBridgingRelease(device->driverdata);
     SDL_free(device);
-}}
+    [pool drain];
+}
 
 static SDL_VideoDevice *
 Cocoa_CreateDevice(void)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     SDL_VideoDevice *device;
     SDL_VideoData *data;
 
@@ -74,6 +96,7 @@ Cocoa_CreateDevice(void)
     if (!data) {
         SDL_OutOfMemory();
         SDL_free(device);
+        [pool drain];
         return NULL;
     }
     device->driverdata = (void *)CFBridgingRetain(data);
@@ -176,8 +199,9 @@ Cocoa_CreateDevice(void)
 
     device->free = Cocoa_DeleteDevice;
 
+    [pool drain];
     return device;
-}}
+}
 
 VideoBootStrap COCOA_bootstrap = {
     "cocoa", "SDL Cocoa video driver",
@@ -187,13 +211,14 @@ VideoBootStrap COCOA_bootstrap = {
 
 int
 Cocoa_VideoInit(_THIS)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     SDL_VideoData *data = (__bridge SDL_VideoData *) _this->driverdata;
 
     Cocoa_InitModes(_this);
     Cocoa_InitKeyboard(_this);
     if (Cocoa_InitMouse(_this) < 0) {
+        [pool drain];
         return -1;
     }
 
@@ -202,23 +227,26 @@ Cocoa_VideoInit(_THIS)
 
     data.swaplock = SDL_CreateMutex();
     if (!data.swaplock) {
+        [pool drain];
         return -1;
     }
 
+    [pool drain];
     return 0;
-}}
+}
 
 void
 Cocoa_VideoQuit(_THIS)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     SDL_VideoData *data = (__bridge SDL_VideoData *) _this->driverdata;
     Cocoa_QuitModes(_this);
     Cocoa_QuitKeyboard(_this);
     Cocoa_QuitMouse(_this);
     SDL_DestroyMutex(data.swaplock);
     data.swaplock = NULL;
-}}
+    [pool drain];
+}
 
 /* This function assumes that it's called from within an autorelease pool */
 NSImage *
@@ -283,7 +311,7 @@ Cocoa_CreateImage(SDL_Surface * surface)
 
 void SDL_NSLog(const char *prefix, const char *text)
 {
-    @autoreleasepool {
+        NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
         NSString *nsText = [NSString stringWithUTF8String:text];
         if (prefix) {
             NSString *nsPrefix = [NSString stringWithUTF8String:prefix];
@@ -291,7 +319,7 @@ void SDL_NSLog(const char *prefix, const char *text)
         } else {
             NSLog(@"%@", nsText);
         }
-    }
+        [pool drain];
 }
 
 #endif /* SDL_VIDEO_DRIVER_COCOA */

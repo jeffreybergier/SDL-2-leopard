@@ -27,11 +27,8 @@
 #include "SDL_cocoavideo.h"
 #include "../../events/SDL_events_c.h"
 #include "SDL_hints.h"
+#include <IOKit/pwr_mgt/IOPMLib.h>
 
-/* This define was added in the 10.9 SDK. */
-#ifndef kIOPMAssertPreventUserIdleDisplaySleep
-#define kIOPMAssertPreventUserIdleDisplaySleep kIOPMAssertionTypePreventUserIdleDisplaySleep
-#endif
 #ifndef NSAppKitVersionNumber10_8
 #define NSAppKitVersionNumber10_8 1187
 #endif
@@ -78,22 +75,22 @@ static void Cocoa_DispatchEvent(NSEvent *theEvent)
     SDL_VideoDevice *_this = SDL_GetVideoDevice();
 
     switch ([theEvent type]) {
-        case NSEventTypeLeftMouseDown:
-        case NSEventTypeOtherMouseDown:
-        case NSEventTypeRightMouseDown:
-        case NSEventTypeLeftMouseUp:
-        case NSEventTypeOtherMouseUp:
-        case NSEventTypeRightMouseUp:
-        case NSEventTypeLeftMouseDragged:
-        case NSEventTypeRightMouseDragged:
-        case NSEventTypeOtherMouseDragged: /* usually middle mouse dragged */
-        case NSEventTypeMouseMoved:
-        case NSEventTypeScrollWheel:
+        case NSLeftMouseDown:
+        case NSOtherMouseDown:
+        case NSRightMouseDown:
+        case NSLeftMouseUp:
+        case NSOtherMouseUp:
+        case NSRightMouseUp:
+        case NSLeftMouseDragged:
+        case NSRightMouseDragged:
+        case NSOtherMouseDragged: /* usually middle mouse dragged */
+        case NSMouseMoved:
+        case NSScrollWheel:
             Cocoa_HandleMouseEvent(_this, theEvent);
             break;
-        case NSEventTypeKeyDown:
-        case NSEventTypeKeyUp:
-        case NSEventTypeFlagsChanged:
+        case NSKeyDown:
+        case NSKeyUp:
+        case NSFlagsChanged:
             Cocoa_HandleKeyEvent(_this, theEvent);
             break;
         default:
@@ -130,7 +127,26 @@ static void Cocoa_DispatchEvent(NSEvent *theEvent)
 - (void)setAppleMenu:(NSMenu *)menu;
 @end
 
+@interface NSWindow (HACK)
+-(BOOL)HACK_isOnActiveSpace;
+@end
+
+@implementation NSWindow (HACK)
+-(BOOL)HACK_isOnActiveSpace;
+{
+#if MAC_OS_X_VERSION_MAX_ALLOWED >= 1070
+  return [self isOnActiveSpace];
+#else
+  return YES;
+#endif
+}
+@end
+
+#if MAC_OS_X_VERSION_MAX_ALLOWED > 1060
 @interface SDLAppDelegate : NSObject <NSApplicationDelegate> {
+#else
+@interface SDLAppDelegate : NSObject {
+#endif
 @public
     BOOL seenFirstActivate;
 }
@@ -181,6 +197,7 @@ static void Cocoa_DispatchEvent(NSEvent *theEvent)
             removeEventHandlerForEventClass:kInternetEventClass
                                  andEventID:kAEGetURL];
     }
+    [super dealloc];
 }
 
 - (void)windowWillClose:(NSNotification *)notification;
@@ -206,7 +223,7 @@ static void Cocoa_DispatchEvent(NSEvent *theEvent)
      */
     for (NSWindow *window in [NSApp orderedWindows]) {
         if (window != win && [window canBecomeKeyWindow]) {
-            if (![window isOnActiveSpace]) {
+            if (![window HACK_isOnActiveSpace]) {
                 continue;
             }
             [window makeKeyAndOrderFront:self];
@@ -218,6 +235,7 @@ static void Cocoa_DispatchEvent(NSEvent *theEvent)
      * the active Space in z-order (including the 'About' window, if it's shown)
      * and make the first one key.
      */
+#if MAC_OS_X_VERSION_MAX_ALLOWED >= 1070
     for (NSNumber *num in [NSWindow windowNumbersWithOptions:0]) {
         NSWindow *window = [NSApp windowWithWindowNumber:[num integerValue]];
         if (window && window != win && [window canBecomeKeyWindow]) {
@@ -225,6 +243,7 @@ static void Cocoa_DispatchEvent(NSEvent *theEvent)
             return;
         }
     }
+#endif
 }
 
 - (void)focusSomeWindow:(NSNotification *)aNotification
@@ -281,23 +300,21 @@ static void Cocoa_DispatchEvent(NSEvent *theEvent)
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification
 {
-    /* The menu bar of SDL apps which don't have the typical .app bundle
-     * structure fails to work the first time a window is created (until it's
-     * de-focused and re-focused), if this call is in Cocoa_RegisterApp instead
-     * of here. https://bugzilla.libsdl.org/show_bug.cgi?id=3051
-     */
+#if MAC_OS_X_VERSION_MIN_REQUIRED >= 1060
     if (!SDL_GetHintBoolean(SDL_HINT_MAC_BACKGROUND_APP, SDL_FALSE)) {
-        /* Get more aggressive for Catalina: activate the Dock first so we definitely reset all activation state. */
         for (NSRunningApplication *i in [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.dock"]) {
             [i activateWithOptions:NSApplicationActivateIgnoringOtherApps];
             break;
         }
-        SDL_Delay(300);  /* !!! FIXME: this isn't right. */
+        SDL_Delay(300);
         [NSApp activateIgnoringOtherApps:YES];
     }
+#else
+    if (!SDL_GetHintBoolean(SDL_HINT_MAC_BACKGROUND_APP, SDL_FALSE)) {
+        [NSApp activateIgnoringOtherApps:YES];
+    }
+#endif
 
-    /* If we call this before NSApp activation, macOS might print a complaint
-     * about ApplePersistenceIgnoreState. */
     [SDLApplication registerUserDefaults];
 }
 
@@ -448,19 +465,20 @@ CreateApplicationMenus(void)
 
 void
 Cocoa_RegisterApp(void)
-{ @autoreleasepool
 {
     /* This can get called more than once! Be careful what you initialize! */
-
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     if (NSApp == nil) {
         [SDLApplication sharedApplication];
         SDL_assert(NSApp != nil);
 
         s_bShouldHandleEventsInSDLApplication = SDL_TRUE;
 
+        #if MAC_OS_X_VERSION_MAX_ALLOWED >= 1060
         if (!SDL_GetHintBoolean(SDL_HINT_MAC_BACKGROUND_APP, SDL_FALSE)) {
             [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
         }
+        #endif
 
         /* If there aren't already menus in place, look to see if there's
          * a nib we should use. If not, then manually create the basic
@@ -503,7 +521,8 @@ Cocoa_RegisterApp(void)
             appDelegate->seenFirstActivate = YES;
         }
     }
-}}
+    [pool drain];
+}
 
 int
 Cocoa_PumpEventsUntilDate(_THIS, NSDate *expiration, bool accumulate)
@@ -529,8 +548,8 @@ Cocoa_PumpEventsUntilDate(_THIS, NSDate *expiration, bool accumulate)
 
 int
 Cocoa_WaitEventTimeout(_THIS, int timeout)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     if (timeout > 0) {
         NSDate *limitDate = [NSDate dateWithTimeIntervalSinceNow: (double) timeout / 1000.0];
         return Cocoa_PumpEventsUntilDate(_this, limitDate, false);
@@ -540,19 +559,21 @@ Cocoa_WaitEventTimeout(_THIS, int timeout)
         while (Cocoa_PumpEventsUntilDate(_this, [NSDate distantFuture], false) == 0) {
         }
     }
+    [pool drain];
     return 1;
-}}
+}
 
 void
 Cocoa_PumpEvents(_THIS)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     Cocoa_PumpEventsUntilDate(_this, [NSDate distantPast], true);
-}}
+    [pool drain];
+}
 
 void Cocoa_SendWakeupEvent(_THIS, SDL_Window *window)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     NSEvent* event = [NSEvent otherEventWithType: NSEventTypeApplicationDefined
                                     location: NSMakePoint(0,0)
                                modifierFlags: 0
@@ -564,34 +585,31 @@ void Cocoa_SendWakeupEvent(_THIS, SDL_Window *window)
                                        data2: 0];
 
     [NSApp postEvent: event atStart: YES];
-}}
+    [pool drain];
+}
 
 void
 Cocoa_SuspendScreenSaver(_THIS)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     SDL_VideoData *data = (__bridge SDL_VideoData *)_this->driverdata;
 
-    if (data.screensaver_assertion) {
-        IOPMAssertionRelease(data.screensaver_assertion);
-        data.screensaver_assertion = kIOPMNullAssertionID;
+    if (data->screensaver_assertion) {
+        IOPMAssertionRelease(data->screensaver_assertion);
+        data->screensaver_assertion = kIOPMNullAssertionID;
     }
 
     if (_this->suspend_screensaver) {
-        /* FIXME: this should ideally describe the real reason why the game
-         * called SDL_DisableScreenSaver. Note that the name is only meant to be
-         * seen by OS X power users. there's an additional optional human-readable
-         * (localized) reason parameter which we don't set.
-         */
+        // Pre-10.7: use old IOKit function
         IOPMAssertionID assertion = kIOPMNullAssertionID;
-        NSString *name = [GetApplicationName() stringByAppendingString:@" using SDL_DisableScreenSaver"];
-        IOPMAssertionCreateWithDescription(kIOPMAssertPreventUserIdleDisplaySleep,
-                                           (__bridge CFStringRef) name,
-                                           NULL, NULL, NULL, 0, NULL,
-                                           &assertion);
-        data.screensaver_assertion = assertion;
+        IOPMAssertionCreate(kIOPMAssertionTypeNoDisplaySleep,
+                            kIOPMAssertionLevelOn,
+                            &assertion);
+        data->screensaver_assertion = assertion;
     }
-}}
+
+    [pool drain];
+}
 
 #endif /* SDL_VIDEO_DRIVER_COCOA */
 
