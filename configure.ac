@@ -361,7 +361,7 @@ dnl Checks for library functions.
     AC_CHECK_MEMBER(struct sigaction.sa_sigaction,[AC_DEFINE([HAVE_SA_SIGACTION], 1, [ ])], ,[#include <signal.h>])
 
 dnl Check for additional non-standard headers
-    AC_CHECK_HEADERS(libunwind.h)
+dnl AC_CHECK_HEADERS(libunwind.h)
 fi
 
 dnl AC_CHECK_SIZEOF(void*)
