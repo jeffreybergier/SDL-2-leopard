@@ -195,7 +195,9 @@ GetDisplayModePixelFormat(CGDisplayModeRef vidmode)
     // Some early macOS versions (10.5–10.6) return NULL here.
     // Fallback to ARGB8888 since those systems almost always use 32-bit modes.
     if (!fmt) {
-        return SDL_PIXELFORMAT_ARGB8888;
+        NSLog(@"SDL_PIXELFORMAT_ARGB8888"); return SDL_PIXELFORMAT_ARGB8888;  // 32-bit color
+    //  NSLog(@"SDL_PIXELFORMAT_RGB888"); return SDL_PIXELFORMAT_RGB888;  // 24-bit color
+    //  NSLog(@"SDL_PIXELFORMAT_RGB565"); return SDL_PIXELFORMAT_RGB565;  // 16-bit color
     }
 
     if (CFStringCompare(fmt, CFSTR(IO32BitDirectPixels),

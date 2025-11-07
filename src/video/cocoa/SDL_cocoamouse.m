@@ -380,27 +380,47 @@ Cocoa_CaptureMouse(SDL_Window *window)
     return 0;
 }
 
+#include <ApplicationServices/ApplicationServices.h>
+
+static Uint32
+HACK_Cocoa_GetGlobalMouseButtonState()
+{
+    CGEventRef event = CGEventCreate(NULL);
+
+    Uint32 retval = 0;
+    if (CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft)) {
+        retval |= SDL_BUTTON_LMASK;
+    }
+    if (CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonRight)) {
+        retval |= SDL_BUTTON_RMASK;
+    }
+    if (CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonCenter)) {
+        retval |= SDL_BUTTON_MMASK;
+    }
+
+    CFRelease(event);
+    return retval;
+}
+
 static Uint32
 Cocoa_GetGlobalMouseState(int *x, int *y)
 {
-    // TODO: This is a big problem. SDK won't be able to see mouse clicks
+    Uint32 retval = 0;
+    const NSPoint cocoaLocation = [NSEvent mouseLocation];
+    
     #if MAC_OS_X_VERSION_MAX_ALLOWED >= 1060
     const NSUInteger cocoaButtons = [NSEvent pressedMouseButtons];
-    #else
-    const NSUInteger cocoaButtons = 0;
-    #endif
-    const NSPoint cocoaLocation = [NSEvent mouseLocation];
-    Uint32 retval = 0;
-
-    *x = (int) cocoaLocation.x;
-    *y = (int) (CGDisplayPixelsHigh(kCGDirectMainDisplay) - cocoaLocation.y);
-
     retval |= (cocoaButtons & (1 << 0)) ? SDL_BUTTON_LMASK : 0;
     retval |= (cocoaButtons & (1 << 1)) ? SDL_BUTTON_RMASK : 0;
     retval |= (cocoaButtons & (1 << 2)) ? SDL_BUTTON_MMASK : 0;
     retval |= (cocoaButtons & (1 << 3)) ? SDL_BUTTON_X1MASK : 0;
     retval |= (cocoaButtons & (1 << 4)) ? SDL_BUTTON_X2MASK : 0;
-
+    #else
+    retval = HACK_Cocoa_GetGlobalMouseButtonState();
+    #endif
+    
+    *x = (int) cocoaLocation.x;
+    *y = (int) (CGDisplayPixelsHigh(kCGDirectMainDisplay) - cocoaLocation.y);
     return retval;
 }
 

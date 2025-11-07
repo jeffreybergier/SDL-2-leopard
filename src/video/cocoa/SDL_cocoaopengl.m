@@ -36,6 +36,13 @@
 #include "SDL_opengl.h"
 #include "../../SDL_hints_c.h"
 
+#import <objc/objc-sync.h>
+#ifndef NSOpenGLPFAOpenGLProfile
+#define NSOpenGLPFAOpenGLProfile 99
+#define NSOpenGLProfileVersionLegacy 0x1000
+#define NSOpenGLProfileVersion3_2Core 0x3200
+#endif
+
 #define DEFAULT_OPENGL  "/System/Library/Frameworks/OpenGL.framework/Libraries/libGL.dylib"
 
 /* We still support OpenGL as long as Apple offers it, deprecated or not, so disable deprecation warnings about it. */
@@ -80,6 +87,8 @@ DisplayLinkCallback(CVDisplayLinkRef displayLink, const CVTimeStamp* now, const 
 }
 
 @implementation SDLOpenGLContext : NSOpenGLContext
+
+@synthesize openglPixelFormat = _openglPixelFormat;
 
 - (id)initWithFormat:(NSOpenGLPixelFormat *)format
         shareContext:(NSOpenGLContext *)share
@@ -146,9 +155,9 @@ DisplayLinkCallback(CVDisplayLinkRef displayLink, const CVTimeStamp* now, const 
 
         /* Make sure to remove us from the old window's context list, or we'll get scheduled updates from it too. */
         NSMutableArray *contexts = oldwindowdata.nscontexts;
-        @synchronized (contexts) {
+        objc_sync_enter(contexts);
             [contexts removeObject:self];
-        }
+        objc_sync_exit(contexts);
     }
 
     self->window = newWindow;
@@ -159,15 +168,15 @@ DisplayLinkCallback(CVDisplayLinkRef displayLink, const CVTimeStamp* now, const 
 
         /* Now sign up for scheduled updates for the new window. */
         NSMutableArray *contexts = windowdata.nscontexts;
-        @synchronized (contexts) {
+        objc_sync_enter(contexts);
             [contexts addObject:self];
-        }
+        objc_sync_exit(contexts);
 
         if ([self view] != contentview) {
             if ([NSThread isMainThread]) {
                 [self setView:contentview];
             } else {
-                dispatch_sync(dispatch_get_main_queue(), ^{ [self setView:contentview]; });
+                [self performSelectorOnMainThread:@selector(setView:) withObject:contentview waitUntilDone:YES];
             }
             if (self == [NSOpenGLContext currentContext]) {
                 [self explicitUpdate];
@@ -196,15 +205,18 @@ DisplayLinkCallback(CVDisplayLinkRef displayLink, const CVTimeStamp* now, const 
         [super update];
     } else {
         if (SDL_opengl_async_dispatch) {
-            dispatch_async(dispatch_get_main_queue(), ^{ [super update]; });
+            [self performSelectorOnMainThread:@selector(explicitUpdate) withObject:nil waitUntilDone:NO];
         } else {
-            dispatch_sync(dispatch_get_main_queue(), ^{ [super update]; });
+            [self performSelectorOnMainThread:@selector(explicitUpdate) withObject:nil waitUntilDone:YES];
         }
     }
 }
 
 - (void)dealloc
 {
+    [_openglPixelFormat release];
+    _openglPixelFormat = nil;
+    
     SDL_DelHintCallback(SDL_HINT_MAC_OPENGL_ASYNC_DISPATCH, SDL_OpenGLAsyncDispatchChanged, NULL);
     if (self->displayLink) {
         CVDisplayLinkRelease(self->displayLink);
@@ -215,6 +227,7 @@ DisplayLinkCallback(CVDisplayLinkRef displayLink, const CVTimeStamp* now, const 
     if (self->swapIntervalMutex) {
         SDL_DestroyMutex(self->swapIntervalMutex);
     }
+    [super dealloc];
 }
 
 @end
@@ -254,8 +267,8 @@ Cocoa_GL_UnloadLibrary(_THIS)
 
 SDL_GLContext
 Cocoa_GL_CreateContext(_THIS, SDL_Window * window)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     SDL_VideoDisplay *display = SDL_GetDisplayForWindow(window);
     SDL_DisplayData *displaydata = (SDL_DisplayData *)display->driverdata;
     NSOpenGLPixelFormatAttribute attr[32];
@@ -269,7 +282,7 @@ Cocoa_GL_CreateContext(_THIS, SDL_Window * window)
     int glversion_minor;
     NSOpenGLPixelFormatAttribute profile;
     int interval;
-
+    
     if (_this->gl_config.profile_mask == SDL_GL_CONTEXT_PROFILE_ES) {
 #if SDL_VIDEO_OPENGL_EGL
         /* Switch to EGL based functions */
@@ -285,23 +298,28 @@ Cocoa_GL_CreateContext(_THIS, SDL_Window * window)
         _this->GL_DeleteContext = Cocoa_GLES_DeleteContext;
         
         if (Cocoa_GLES_LoadLibrary(_this, NULL) != 0) {
+            [pool drain];
             return NULL;
         }
+        [pool drain];
         return Cocoa_GLES_CreateContext(_this, window);
 #else
         SDL_SetError("SDL not configured with EGL support");
+        [pool drain];
         return NULL;
 #endif
     }
-
-    attr[i++] = NSOpenGLPFAAllowOfflineRenderers;
-
+    
+    #if MAC_OS_X_VERSION_MAX_ALLOWED >= 1070
     profile = NSOpenGLProfileVersionLegacy;
     if (_this->gl_config.profile_mask == SDL_GL_CONTEXT_PROFILE_CORE) {
         profile = NSOpenGLProfileVersion3_2Core;
     }
     attr[i++] = NSOpenGLPFAOpenGLProfile;
     attr[i++] = profile;
+    #endif
+    
+    attr[i++] = NSOpenGLPFAAllowOfflineRenderers;
 
     attr[i++] = NSOpenGLPFAColorSize;
     attr[i++] = SDL_BYTESPERPIXEL(display->current_mode.format)*8;
@@ -344,22 +362,24 @@ Cocoa_GL_CreateContext(_THIS, SDL_Window * window)
         attr[i++] = NSOpenGLPFAColorFloat;
     }
 
-    if (_this->gl_config.accelerated >= 0) {
-        if (_this->gl_config.accelerated) {
+    // TODO: Figure out why the config is not accelerated
+//     if (_this->gl_config.accelerated >= 0) {
+//         if (_this->gl_config.accelerated) {
             attr[i++] = NSOpenGLPFAAccelerated;
-        } else {
-            attr[i++] = NSOpenGLPFARendererID;
-            attr[i++] = kCGLRendererGenericFloatID;
-        }
-    }
+//         } else {
+//             attr[i++] = NSOpenGLPFARendererID;
+//             attr[i++] = kCGLRendererGenericFloatID;
+//         }
+//     }
 
     attr[i++] = NSOpenGLPFAScreenMask;
-    attr[i++] = CGDisplayIDToOpenGLDisplayMask(displaydata->display);
+    attr[i++] = (NSOpenGLPixelFormatAttribute)CGDisplayIDToOpenGLDisplayMask(displaydata->display);
     attr[i] = 0;
 
     fmt = [[NSOpenGLPixelFormat alloc] initWithAttributes:attr];
     if (fmt == nil) {
         SDL_SetError("Failed creating OpenGL pixel format");
+        [pool drain];
         return NULL;
     }
 
@@ -371,10 +391,11 @@ Cocoa_GL_CreateContext(_THIS, SDL_Window * window)
 
     if (context == nil) {
         SDL_SetError("Failed creating OpenGL context");
+        [pool drain];
         return NULL;
     }
 
-    sdlcontext = (SDL_GLContext)CFBridgingRetain(context);
+    sdlcontext = (SDL_GLContext)[context retain];
 
     /* vsync is handled separately by synchronizing with a display link. */
     interval = 0;
@@ -383,6 +404,7 @@ Cocoa_GL_CreateContext(_THIS, SDL_Window * window)
     if ( Cocoa_GL_MakeCurrent(_this, window, (__bridge SDL_GLContext)context) < 0 ) {
         Cocoa_GL_DeleteContext(_this, (__bridge SDL_GLContext)context);
         SDL_SetError("Failed making OpenGL context current");
+        [pool drain];
         return NULL;
     }
 
@@ -397,6 +419,7 @@ Cocoa_GL_CreateContext(_THIS, SDL_Window * window)
         if (!glGetStringFunc) {
             Cocoa_GL_DeleteContext(_this, (__bridge SDL_GLContext)context);
             SDL_SetError ("Failed getting OpenGL glGetString entry point");
+            [pool drain];
             return NULL;
         }
 
@@ -404,12 +427,14 @@ Cocoa_GL_CreateContext(_THIS, SDL_Window * window)
         if (glversion == NULL) {
             Cocoa_GL_DeleteContext(_this, (__bridge SDL_GLContext)context);
             SDL_SetError ("Failed getting OpenGL context version");
+            [pool drain];
             return NULL;
         }
 
         if (SDL_sscanf(glversion, "%d.%d", &glversion_major, &glversion_minor) != 2) {
             Cocoa_GL_DeleteContext(_this, (__bridge SDL_GLContext)context);
             SDL_SetError ("Failed parsing OpenGL context version");
+            [pool drain];
             return NULL;
         }
 
@@ -417,6 +442,7 @@ Cocoa_GL_CreateContext(_THIS, SDL_Window * window)
            ((glversion_major == _this->gl_config.major_version) && (glversion_minor < _this->gl_config.minor_version))) {
             Cocoa_GL_DeleteContext(_this, (__bridge SDL_GLContext)context);
             SDL_SetError ("Failed creating OpenGL context at version requested");
+            [pool drain];
             return NULL;
         }
 
@@ -426,13 +452,14 @@ Cocoa_GL_CreateContext(_THIS, SDL_Window * window)
         /*_this->gl_config.major_version = glversion_major;*/
         /*_this->gl_config.minor_version = glversion_minor;*/
     }
+    [pool drain];
     return sdlcontext;
-}}
+}
 
 int
 Cocoa_GL_MakeCurrent(_THIS, SDL_Window * window, SDL_GLContext context)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     if (context) {
         SDLOpenGLContext *nscontext = (__bridge SDLOpenGLContext *)context;
         if ([nscontext window] != window) {
@@ -443,14 +470,14 @@ Cocoa_GL_MakeCurrent(_THIS, SDL_Window * window, SDL_GLContext context)
     } else {
         [NSOpenGLContext clearCurrentContext];
     }
-
+    [pool drain];
     return 0;
-}}
+}
 
 int
 Cocoa_GL_SetSwapInterval(_THIS, int interval)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     SDLOpenGLContext *nscontext = (__bridge SDLOpenGLContext *) SDL_GL_GetCurrentContext();
     int status;
 
@@ -464,21 +491,24 @@ Cocoa_GL_SetSwapInterval(_THIS, int interval)
         status = 0;
     }
 
+    [pool drain];
     return status;
-}}
+}
 
 int
 Cocoa_GL_GetSwapInterval(_THIS)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     SDLOpenGLContext* nscontext = (__bridge SDLOpenGLContext*)SDL_GL_GetCurrentContext();
-    return nscontext ? SDL_AtomicGet(&nscontext->swapIntervalSetting) : 0;
-}}
+    int retval = nscontext ? SDL_AtomicGet(&nscontext->swapIntervalSetting) : 0;
+    [pool drain];
+    return retval;
+}
 
 int
 Cocoa_GL_SwapWindow(_THIS, SDL_Window * window)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     SDLOpenGLContext* nscontext = (__bridge SDLOpenGLContext*)SDL_GL_GetCurrentContext();
     SDL_VideoData *videodata = (__bridge SDL_VideoData *) _this->driverdata;
     const int setting = SDL_AtomicGet(&nscontext->swapIntervalSetting);
@@ -509,16 +539,18 @@ Cocoa_GL_SwapWindow(_THIS, SDL_Window * window)
     [nscontext flushBuffer];
     [nscontext updateIfNeeded];
     SDL_UnlockMutex(videodata.swaplock);
+    [pool drain];
     return 0;
-}}
+}
 
 void
 Cocoa_GL_DeleteContext(_THIS, SDL_GLContext context)
-{ @autoreleasepool
 {
-    SDLOpenGLContext *nscontext = (SDLOpenGLContext *)CFBridgingRelease(context);
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    SDLOpenGLContext *nscontext = (SDLOpenGLContext *)[(id)context autorelease];
     [nscontext setWindow:NULL];
-}}
+    [pool drain];
+}
 
 /* We still support OpenGL as long as Apple offers it, deprecated or not, so disable deprecation warnings about it. */
 #ifdef __clang__

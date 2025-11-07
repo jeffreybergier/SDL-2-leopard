@@ -40,6 +40,7 @@
 #include "SDL_cocoamouse.h"
 #include "SDL_cocoaopengl.h"
 #include "SDL_cocoaopengles.h"
+#import <objc/objc-sync.h>
 
 /* #define DEBUG_COCOAWINDOW */
 
@@ -300,7 +301,7 @@ ScheduleContextUpdates(SDL_WindowData *data)
 
     currentContext = [NSOpenGLContext currentContext];
     contexts = data.nscontexts;
-    @synchronized (contexts) {
+    objc_sync_enter(contexts);
         for (SDLOpenGLContext *context in contexts) {
             if (context == currentContext) {
                 [context update];
@@ -308,7 +309,7 @@ ScheduleContextUpdates(SDL_WindowData *data)
                 [context scheduleUpdate];
             }
         }
-    }
+    objc_sync_exit(contexts);
 
     #ifdef __clang__
     #pragma clang diagnostic pop
@@ -1678,15 +1679,6 @@ Cocoa_SendMouseButtonClicks(SDL_Mouse * mouse, NSEvent *theEvent, SDL_Window * w
 }
 @end
 
-// Hack for 10.5/10.6 (manual retain/release, no ARC)
-#ifndef CFBridgingRetain
-#define CFBridgingRetain(obj) ((void *)([(obj) retain], (obj)))
-#endif
-
-#ifndef CFBridgingRelease
-#define CFBridgingRelease(obj) ((void *)([(id)(obj) release], (id)(obj)))
-#endif
-
 static int
 SetupWindowData(_THIS, SDL_Window * window, NSWindow *nswindow, NSView *nsview, SDL_bool created)
 {
@@ -1777,7 +1769,7 @@ SetupWindowData(_THIS, SDL_Window * window, NSWindow *nswindow, NSView *nsview, 
     [nswindow setOneShot:NO];
 
     /* All done! */
-    window->driverdata = (void *)CFBridgingRetain(data);
+    window->driverdata = (void *)[data retain];
     [pool drain];
     return 0;
 }
@@ -2475,7 +2467,7 @@ void
 Cocoa_DestroyWindow(_THIS, SDL_Window * window)
 {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
-    SDL_WindowData *data = (SDL_WindowData *) CFBridgingRelease(window->driverdata);
+    SDL_WindowData *data = (SDL_WindowData *)window->driverdata;
 
     if (data) {
         NSArray *contexts;
@@ -2501,7 +2493,8 @@ Cocoa_DestroyWindow(_THIS, SDL_Window * window)
         #endif /* SDL_VIDEO_OPENGL */
 
         if (window->shaper) {
-            CFBridgingRelease(window->shaper->driverdata);
+            id shaperDriver = (id)window->shaper->driverdata;
+            [shaperDriver autorelease];   // cast void* to id
             SDL_free(window->shaper);
             window->shaper = NULL;
         }

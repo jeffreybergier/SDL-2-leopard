@@ -48,6 +48,7 @@ struct SDL_GLDriverData
     @public SDL_cond *swapIntervalCond;
     @public SDL_atomic_t swapIntervalSetting;
     @public SDL_atomic_t swapIntervalsPassed;
+    NSOpenGLPixelFormat *_openglPixelFormat;
 }
 
 - (id)initWithFormat:(NSOpenGLPixelFormat *)format
