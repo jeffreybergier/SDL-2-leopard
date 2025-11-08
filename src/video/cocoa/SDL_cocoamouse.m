@@ -28,6 +28,16 @@
 
 #include "../../events/SDL_mouse_c.h"
 
+// Hack for 10.5, 10.6 (no ARC)
+// TODO: Move this to SDL_internal
+#ifndef CFBridgingRetain
+#define CFBridgingRetain(obj) [(obj) retain]
+#endif
+
+#ifndef CFBridgingRelease
+#define CFBridgingRelease(obj) [(obj) release]
+#endif
+
 /* #define DEBUG_COCOAMOUSE */
 
 #ifdef DEBUG_COCOAMOUSE
@@ -35,6 +45,20 @@
 #else
 #define DLog(...) do { } while (0)
 #endif
+
+@interface NSEvent (HACK)
+-(BOOL)HACK_hasPreciseScrollingDeltas;
+@end
+@implementation NSEvent (HACK)
+-(BOOL)HACK_hasPreciseScrollingDeltas;
+{
+#if MAC_OS_X_VERSION_MAX_ALLOWED >= 1070
+  return [self hasPreciseScrollingDeltas];
+#else
+  return NO;
+#endif
+}
+@end
 
 @implementation NSCursor (InvisibleCursor)
 + (NSCursor *)invisibleCursor
@@ -65,8 +89,8 @@
 
 static SDL_Cursor *
 Cocoa_CreateDefaultCursor()
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     NSCursor *nscursor;
     SDL_Cursor *cursor = NULL;
 
@@ -78,14 +102,14 @@ Cocoa_CreateDefaultCursor()
             cursor->driverdata = (void *)CFBridgingRetain(nscursor);
         }
     }
-
+    [pool drain];
     return cursor;
-}}
+}
 
 static SDL_Cursor *
 Cocoa_CreateCursor(SDL_Surface * surface, int hot_x, int hot_y)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     NSImage *nsimage;
     NSCursor *nscursor = NULL;
     SDL_Cursor *cursor = NULL;
@@ -102,8 +126,9 @@ Cocoa_CreateCursor(SDL_Surface * surface, int hot_x, int hot_y)
         }
     }
 
+    [pool drain];
     return cursor;
-}}
+}
 
 /* there are .pdf files of some of the cursors we need, installed by default on macOS, but not available through NSCursor.
    If we can load them ourselves, use them, otherwise fallback to something standard but not super-great.
@@ -148,8 +173,8 @@ LoadHiddenSystemCursor(NSString *cursorName, SEL fallback)
 
 static SDL_Cursor *
 Cocoa_CreateSystemCursor(SDL_SystemCursor id)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     NSCursor *nscursor = NULL;
     SDL_Cursor *cursor = NULL;
 
@@ -185,13 +210,19 @@ Cocoa_CreateSystemCursor(SDL_SystemCursor id)
         nscursor = LoadHiddenSystemCursor(@"move", @selector(closedHandCursor));
         break;
     case SDL_SYSTEM_CURSOR_NO:
-        nscursor = [NSCursor operationNotAllowedCursor];
+        if ([NSCursor respondsToSelector:@selector(operationNotAllowedCursor)]) {
+           nscursor = [NSCursor performSelector:@selector(operationNotAllowedCursor)];
+        } else {
+           // Fallback for older macOS versions (10.5, etc.)
+           nscursor = [NSCursor arrowCursor];
+        }
         break;
     case SDL_SYSTEM_CURSOR_HAND:
         nscursor = [NSCursor pointingHandCursor];
         break;
     default:
         SDL_assert(!"Unknown system cursor");
+        [pool drain];
         return NULL;
     }
 
@@ -203,21 +234,23 @@ Cocoa_CreateSystemCursor(SDL_SystemCursor id)
         }
     }
 
+    [pool drain];
     return cursor;
-}}
+}
 
 static void
 Cocoa_FreeCursor(SDL_Cursor * cursor)
-{ @autoreleasepool
 {
-    CFBridgingRelease(cursor->driverdata);
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    CFBridgingRelease((id)cursor->driverdata);
     SDL_free(cursor);
-}}
+    [pool drain];
+}
 
 static int
 Cocoa_ShowCursor(SDL_Cursor * cursor)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     SDL_VideoDevice *device = SDL_GetVideoDevice();
     SDL_Window *window = (device ? device->windows : NULL);
     for (; window != NULL; window = window->next) {
@@ -228,8 +261,9 @@ Cocoa_ShowCursor(SDL_Cursor * cursor)
                                                waitUntilDone:NO];
         }
     }
+    [pool drain];
     return 0;
-}}
+}
 
 static SDL_Window *
 SDL_FindWindowAtPoint(const int x, const int y)
@@ -346,22 +380,47 @@ Cocoa_CaptureMouse(SDL_Window *window)
     return 0;
 }
 
+#include <ApplicationServices/ApplicationServices.h>
+
+static Uint32
+HACK_Cocoa_GetGlobalMouseButtonState()
+{
+    CGEventRef event = CGEventCreate(NULL);
+
+    Uint32 retval = 0;
+    if (CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft)) {
+        retval |= SDL_BUTTON_LMASK;
+    }
+    if (CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonRight)) {
+        retval |= SDL_BUTTON_RMASK;
+    }
+    if (CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonCenter)) {
+        retval |= SDL_BUTTON_MMASK;
+    }
+
+    CFRelease(event);
+    return retval;
+}
+
 static Uint32
 Cocoa_GetGlobalMouseState(int *x, int *y)
 {
-    const NSUInteger cocoaButtons = [NSEvent pressedMouseButtons];
-    const NSPoint cocoaLocation = [NSEvent mouseLocation];
     Uint32 retval = 0;
-
-    *x = (int) cocoaLocation.x;
-    *y = (int) (CGDisplayPixelsHigh(kCGDirectMainDisplay) - cocoaLocation.y);
-
+    const NSPoint cocoaLocation = [NSEvent mouseLocation];
+    
+    #if MAC_OS_X_VERSION_MAX_ALLOWED >= 1060
+    const NSUInteger cocoaButtons = [NSEvent pressedMouseButtons];
     retval |= (cocoaButtons & (1 << 0)) ? SDL_BUTTON_LMASK : 0;
     retval |= (cocoaButtons & (1 << 1)) ? SDL_BUTTON_RMASK : 0;
     retval |= (cocoaButtons & (1 << 2)) ? SDL_BUTTON_MMASK : 0;
     retval |= (cocoaButtons & (1 << 3)) ? SDL_BUTTON_X1MASK : 0;
     retval |= (cocoaButtons & (1 << 4)) ? SDL_BUTTON_X2MASK : 0;
-
+    #else
+    retval = HACK_Cocoa_GetGlobalMouseButtonState();
+    #endif
+    
+    *x = (int) cocoaLocation.x;
+    *y = (int) (CGDisplayPixelsHigh(kCGDirectMainDisplay) - cocoaLocation.y);
     return retval;
 }
 
@@ -410,14 +469,14 @@ Cocoa_HandleTitleButtonEvent(_THIS, NSEvent *event)
         SDL_WindowData *data = (__bridge SDL_WindowData *)window->driverdata;
         if (data && data.nswindow == nswindow) {
             switch ([event type]) {
-            case NSEventTypeLeftMouseDown:
-            case NSEventTypeRightMouseDown:
-            case NSEventTypeOtherMouseDown:
+            case NSLeftMouseDown:
+            case NSRightMouseDown:
+            case NSOtherMouseDown:
                 [data.listener setFocusClickPending:[event buttonNumber]];
                 break;
-            case NSEventTypeLeftMouseUp:
-            case NSEventTypeRightMouseUp:
-            case NSEventTypeOtherMouseUp:
+            case NSLeftMouseUp:
+            case NSRightMouseUp:
+            case NSOtherMouseUp:
                 [data.listener clearFocusClickPending:[event buttonNumber]];
                 break;
             default:
@@ -439,18 +498,18 @@ Cocoa_HandleMouseEvent(_THIS, NSEvent *event)
     float deltaX, deltaY;
     SDL_bool seenWarp;
     switch ([event type]) {
-        case NSEventTypeMouseMoved:
-        case NSEventTypeLeftMouseDragged:
-        case NSEventTypeRightMouseDragged:
-        case NSEventTypeOtherMouseDragged:
+        case NSMouseMoved:
+        case NSLeftMouseDragged:
+        case NSRightMouseDragged:
+        case NSOtherMouseDragged:
             break;
 
-        case NSEventTypeLeftMouseDown:
-        case NSEventTypeLeftMouseUp:
-        case NSEventTypeRightMouseDown:
-        case NSEventTypeRightMouseUp:
-        case NSEventTypeOtherMouseDown:
-        case NSEventTypeOtherMouseUp:
+        case NSLeftMouseDown:
+        case NSLeftMouseUp:
+        case NSRightMouseDown:
+        case NSRightMouseUp:
+        case NSOtherMouseDown:
+        case NSOtherMouseUp:
             if ([event window]) {
                 NSRect windowRect = [[[event window] contentView] frame];
                 if (!NSMouseInRect([event locationInWindow], windowRect, NO)) {
@@ -524,13 +583,15 @@ Cocoa_HandleMouseWheel(SDL_Window *window, NSEvent *event)
     y = [event deltaY];
     direction = SDL_MOUSEWHEEL_NORMAL;
 
+    #if MAC_OS_X_VERSION_MAX_ALLOWED >= 1070
     if ([event isDirectionInvertedFromDevice] == YES) {
         direction = SDL_MOUSEWHEEL_FLIPPED;
     }
+    #endif
 
     /* For discrete scroll events from conventional mice, always send a full tick.
        For continuous scroll events from trackpads, send fractional deltas for smoother scrolling. */
-    if (![event hasPreciseScrollingDeltas]) {
+    if (![event HACK_hasPreciseScrollingDeltas]) {
         if (x > 0) {
             x = SDL_ceil(x);
         } else if (x < 0) {

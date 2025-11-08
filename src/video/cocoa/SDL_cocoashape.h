@@ -29,10 +29,16 @@
 #include "SDL_shape.h"
 #include "../SDL_shape_internals.h"
 
-@interface SDL_ShapeData : NSObject
-    @property (nonatomic) NSGraphicsContext* context;
-    @property (nonatomic) SDL_bool saved;
-    @property (nonatomic) SDL_ShapeTree* shape;
+@interface SDL_ShapeData : NSObject {
+    NSGraphicsContext *context;
+    SDL_bool saved;
+    SDL_ShapeTree *shape;
+}
+
+@property (nonatomic, retain) NSGraphicsContext* context;
+@property (nonatomic) SDL_bool saved;
+@property (nonatomic, assign) SDL_ShapeTree* shape;  // assign because it's a C struct
+
 @end
 
 extern SDL_WindowShaper* Cocoa_CreateShaper(SDL_Window* window);

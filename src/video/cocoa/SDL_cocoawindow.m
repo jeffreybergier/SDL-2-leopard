@@ -22,9 +22,9 @@
 
 #if SDL_VIDEO_DRIVER_COCOA
 
-#if MAC_OS_X_VERSION_MAX_ALLOWED < 1070
-# error SDL for Mac OS X must be built with a 10.7 SDK or above.
-#endif /* MAC_OS_X_VERSION_MAX_ALLOWED < 1070 */
+#if MAC_OS_X_VERSION_MAX_ALLOWED < 1050
+# error SDL for Mac OS X must be built with a 10.5 SDK or above.
+#endif /* MAC_OS_X_VERSION_MAX_ALLOWED < 1050 */
 
 #include "SDL_syswm.h"
 #include "SDL_timer.h"  /* For SDL_GetTicks() */
@@ -40,6 +40,7 @@
 #include "SDL_cocoamouse.h"
 #include "SDL_cocoaopengl.h"
 #include "SDL_cocoaopengles.h"
+#import <objc/objc-sync.h>
 
 /* #define DEBUG_COCOAWINDOW */
 
@@ -63,7 +64,24 @@
 #endif
 
 @implementation SDL_WindowData
+@synthesize window, 
+            nswindow, 
+            sdlContentView, 
+            nscontexts, 
+            created, 
+            inWindowFullscreenTransition,
+            window_number, 
+            flash_request,
+            listener, 
+            videodata;
+#if SDL_VIDEO_OPENGL_EGL
+@synthesize egl_surface;
+#endif
 
+- (void)dealloc {
+    [nscontexts release];
+    [super dealloc];
+}
 @end
 
 @interface NSWindow (SDL)
@@ -75,18 +93,21 @@
 @property (nonatomic) NSRect mouseConfinementRect;
 @end
 
+#if MAC_OS_X_VERSION_MAX_ALLOWED >= 1070
 @interface SDLWindow : NSWindow <NSDraggingDestination>
-/* These are needed for borderless/fullscreen windows */
-- (BOOL)canBecomeKeyWindow;
-- (BOOL)canBecomeMainWindow;
-- (void)sendEvent:(NSEvent *)event;
-- (void)doCommandBySelector:(SEL)aSelector;
-
 /* Handle drag-and-drop of files onto the SDL window. */
 - (NSDragOperation)draggingEntered:(id <NSDraggingInfo>)sender;
 - (BOOL)performDragOperation:(id <NSDraggingInfo>)sender;
 - (BOOL)wantsPeriodicDraggingUpdates;
 - (BOOL)validateMenuItem:(NSMenuItem *)menuItem;
+#else
+@interface SDLWindow : NSWindow
+#endif
+/* These are needed for borderless/fullscreen windows */
+- (BOOL)canBecomeKeyWindow;
+- (BOOL)canBecomeMainWindow;
+- (void)sendEvent:(NSEvent *)event;
+- (void)doCommandBySelector:(SEL)aSelector;
 
 - (SDL_Window*)findSDLWindow;
 @end
@@ -148,6 +169,7 @@
     /*NSLog(@"doCommandBySelector: %@\n", NSStringFromSelector(aSelector));*/
 }
 
+#if MAC_OS_X_VERSION_MAX_ALLOWED >= 1070 /* Added in the 10.7 SDK */
 - (NSDragOperation)draggingEntered:(id <NSDraggingInfo>)sender
 {
     if (([sender draggingSourceOperationMask] & NSDragOperationGeneric) == NSDragOperationGeneric) {
@@ -158,8 +180,8 @@
 }
 
 - (BOOL)performDragOperation:(id <NSDraggingInfo>)sender
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     NSPasteboard *pasteboard = [sender draggingPasteboard];
     NSArray *types = [NSArray arrayWithObject:NSFilenamesPboardType];
     NSString *desiredType = [pasteboard availableTypeFromArray:types];
@@ -216,13 +238,16 @@
         }
 
         if (!SDL_SendDropFile(sdlwindow, [[fileURL path] UTF8String])) {
+            [pool drain];
             return NO;
         }
     }
 
     SDL_SendDropComplete(sdlwindow);
+    [pool drain];
     return YES;
-}}
+}
+#endif
 
 - (BOOL)wantsPeriodicDraggingUpdates
 {
@@ -276,7 +301,7 @@ ScheduleContextUpdates(SDL_WindowData *data)
 
     currentContext = [NSOpenGLContext currentContext];
     contexts = data.nscontexts;
-    @synchronized (contexts) {
+    objc_sync_enter(contexts);
         for (SDLOpenGLContext *context in contexts) {
             if (context == currentContext) {
                 [context update];
@@ -284,7 +309,7 @@ ScheduleContextUpdates(SDL_WindowData *data)
                 [context scheduleUpdate];
             }
         }
-    }
+    objc_sync_exit(contexts);
 
     #ifdef __clang__
     #pragma clang diagnostic pop
@@ -337,6 +362,8 @@ GetWindowStyle(SDL_Window * window)
 static SDL_bool
 SetWindowStyle(SDL_Window * window, NSUInteger style)
 {
+#if MAC_OS_X_VERSION_MAX_ALLOWED >= 1060 /* Added in the 10.6 SDK */
+    
     SDL_WindowData *data = (__bridge SDL_WindowData *) window->driverdata;
     NSWindow *nswindow = data.nswindow;
 
@@ -344,13 +371,14 @@ SetWindowStyle(SDL_Window * window, NSUInteger style)
     if ([data.sdlContentView nextResponder] == data.listener) {
         [data.sdlContentView setNextResponder:nil];
     }
-
+    
     [nswindow setStyleMask:style];
 
     /* The view responder chain gets messed with during setStyleMask */
     if ([data.sdlContentView nextResponder] != data.listener) {
         [data.sdlContentView setNextResponder:data.listener];
     }
+#endif
 
     return SDL_TRUE;
 }
@@ -498,15 +526,18 @@ Cocoa_UpdateClipCursor(SDL_Window * window)
         [center addObserver:self selector:@selector(windowDidDeminiaturize:) name:NSWindowDidDeminiaturizeNotification object:window];
         [center addObserver:self selector:@selector(windowDidBecomeKey:) name:NSWindowDidBecomeKeyNotification object:window];
         [center addObserver:self selector:@selector(windowDidResignKey:) name:NSWindowDidResignKeyNotification object:window];
-        [center addObserver:self selector:@selector(windowDidChangeBackingProperties:) name:NSWindowDidChangeBackingPropertiesNotification object:window];
         [center addObserver:self selector:@selector(windowDidChangeScreenProfile:) name:NSWindowDidChangeScreenProfileNotification object:window];
         [center addObserver:self selector:@selector(windowDidChangeScreen:) name:NSWindowDidChangeScreenNotification object:window];
+        
+#if MAC_OS_X_VERSION_MAX_ALLOWED >= 1070 /* Added in the 10.7 SDK */
+        [center addObserver:self selector:@selector(windowDidChangeBackingProperties:) name:NSWindowDidChangeBackingPropertiesNotification object:window];
         [center addObserver:self selector:@selector(windowWillEnterFullScreen:) name:NSWindowWillEnterFullScreenNotification object:window];
         [center addObserver:self selector:@selector(windowDidEnterFullScreen:) name:NSWindowDidEnterFullScreenNotification object:window];
         [center addObserver:self selector:@selector(windowWillExitFullScreen:) name:NSWindowWillExitFullScreenNotification object:window];
         [center addObserver:self selector:@selector(windowDidExitFullScreen:) name:NSWindowDidExitFullScreenNotification object:window];
         [center addObserver:self selector:@selector(windowDidFailToEnterFullScreen:) name:@"NSWindowDidFailToEnterFullScreenNotification" object:window];
         [center addObserver:self selector:@selector(windowDidFailToExitFullScreen:) name:@"NSWindowDidFailToExitFullScreenNotification" object:window];
+#endif
     } else {
         [window setDelegate:self];
     }
@@ -524,8 +555,9 @@ Cocoa_UpdateClipCursor(SDL_Window * window)
     [window setAcceptsMouseMovedEvents:YES];
 
     [view setNextResponder:self];
-
+#if MAC_OS_X_VERSION_MAX_ALLOWED >= 1070 /* Added in the 10.7 SDK */
     [view setAcceptsTouchEvents:YES];
+#endif
 }
 
 - (void)observeValueForKeyPath:(NSString *)keyPath
@@ -570,6 +602,7 @@ Cocoa_UpdateClipCursor(SDL_Window * window)
 
 -(BOOL) setFullscreenSpace:(BOOL) state
 {
+#if MAC_OS_X_VERSION_MAX_ALLOWED >= 1070 /* Added in the 10.7 SDK */
     SDL_Window *window = _data.window;
     NSWindow *nswindow = _data.nswindow;
     SDL_VideoData *videodata = ((__bridge SDL_WindowData *) window->driverdata).videodata;
@@ -597,6 +630,7 @@ Cocoa_UpdateClipCursor(SDL_Window * window)
     /* you need to be FullScreenPrimary, or toggleFullScreen doesn't work. Unset it again in windowDidExitFullScreen. */
     [nswindow setCollectionBehavior:NSWindowCollectionBehaviorFullScreenPrimary];
     [nswindow performSelectorOnMainThread: @selector(toggleFullScreen:) withObject:nswindow waitUntilDone:NO];
+#endif
     return YES;
 }
 
@@ -631,15 +665,18 @@ Cocoa_UpdateClipCursor(SDL_Window * window)
         [center removeObserver:self name:NSWindowDidDeminiaturizeNotification object:window];
         [center removeObserver:self name:NSWindowDidBecomeKeyNotification object:window];
         [center removeObserver:self name:NSWindowDidResignKeyNotification object:window];
-        [center removeObserver:self name:NSWindowDidChangeBackingPropertiesNotification object:window];
         [center removeObserver:self name:NSWindowDidChangeScreenProfileNotification object:window];
         [center removeObserver:self name:NSWindowDidChangeScreenNotification object:window];
+
+#if MAC_OS_X_VERSION_MAX_ALLOWED >= 1070 /* Added in the 10.7 SDK */
+        [center removeObserver:self name:NSWindowDidChangeBackingPropertiesNotification object:window];
         [center removeObserver:self name:NSWindowWillEnterFullScreenNotification object:window];
         [center removeObserver:self name:NSWindowDidEnterFullScreenNotification object:window];
         [center removeObserver:self name:NSWindowWillExitFullScreenNotification object:window];
         [center removeObserver:self name:NSWindowDidExitFullScreenNotification object:window];
         [center removeObserver:self name:@"NSWindowDidFailToEnterFullScreenNotification" object:window];
         [center removeObserver:self name:@"NSWindowDidFailToExitFullScreenNotification" object:window];
+#endif
     } else {
         [window setDelegate:nil];
     }
@@ -868,7 +905,7 @@ Cocoa_UpdateClipCursor(SDL_Window * window)
 
     /* Check to see if someone updated the clipboard */
     Cocoa_CheckClipboardUpdate(_data.videodata);
-
+#if MAC_OS_X_VERSION_MAX_ALLOWED >= 1070 /* Added in the 10.7 SDK */
     if ((isFullscreenSpace) && ((window->flags & SDL_WINDOW_FULLSCREEN_DESKTOP) == SDL_WINDOW_FULLSCREEN_DESKTOP)) {
         [NSMenu setMenuBarVisible:NO];
     }
@@ -877,6 +914,7 @@ Cocoa_UpdateClipCursor(SDL_Window * window)
         _data.videodata.modifierFlags = (_data.videodata.modifierFlags & ~NSEventModifierFlagCapsLock) | newflags;
         SDL_ToggleModState(KMOD_CAPS, newflags != 0);
     }
+#endif
 }
 
 - (void)windowDidResignKey:(NSNotification *)aNotification
@@ -903,6 +941,7 @@ Cocoa_UpdateClipCursor(SDL_Window * window)
 
 - (void)windowDidChangeBackingProperties:(NSNotification *)aNotification
 {
+#if MAC_OS_X_VERSION_MAX_ALLOWED >= 1070 /* Added in the 10.7 SDK */
     NSNumber *oldscale = [[aNotification userInfo] objectForKey:NSBackingPropertyOldScaleFactorKey];
 
     if (inFullscreenTransition) {
@@ -915,6 +954,7 @@ Cocoa_UpdateClipCursor(SDL_Window * window)
         _data.window->h = 0;
         [self windowDidResize:aNotification];
     }
+#endif
 }
 
 - (void)windowDidChangeScreenProfile:(NSNotification *)aNotification
@@ -924,12 +964,14 @@ Cocoa_UpdateClipCursor(SDL_Window * window)
 
 - (void)windowDidChangeScreen:(NSNotification *)aNotification
 {
+#if MAC_OS_X_VERSION_MAX_ALLOWED >= 1070 /* Added in the 10.7 SDK */
     /*printf("WINDOWDIDCHANGESCREEN\n");*/
     if (_data && _data.nscontexts) {
         for (SDLOpenGLContext *context in _data.nscontexts) {
             [context movedToNewScreen];
         }
     }
+#endif
 }
 
 - (void)windowWillEnterFullScreen:(NSNotification *)aNotification
@@ -1019,6 +1061,7 @@ Cocoa_UpdateClipCursor(SDL_Window * window)
 
 - (void)windowDidExitFullScreen:(NSNotification *)aNotification
 {
+#if MAC_OS_X_VERSION_MAX_ALLOWED >= 1070 /* Added in the 10.7 SDK */
     SDL_Window *window = _data.window;
     NSWindow *nswindow = _data.nswindow;
     NSButton *button = nil;
@@ -1109,8 +1152,10 @@ Cocoa_UpdateClipCursor(SDL_Window * window)
             iterations++;
         }
     }
+#endif
 }
 
+#if MAC_OS_X_VERSION_MAX_ALLOWED >= 1070 /* Added in the 10.7 SDK */
 -(NSApplicationPresentationOptions)window:(NSWindow *)window willUseFullScreenPresentationOptions:(NSApplicationPresentationOptions)proposedOptions
 {
     if ((_data.window->flags & SDL_WINDOW_FULLSCREEN_DESKTOP) == SDL_WINDOW_FULLSCREEN_DESKTOP) {
@@ -1119,6 +1164,7 @@ Cocoa_UpdateClipCursor(SDL_Window * window)
         return proposedOptions;
     }
 }
+#endif
 
 /* We'll respond to key events by mostly doing nothing so we don't beep.
  * We could handle key messages here, but we lose some in the NSApp dispatch,
@@ -1389,29 +1435,31 @@ Cocoa_SendMouseButtonClicks(SDL_Mouse * mouse, NSEvent *theEvent, SDL_Window * w
     SDL_Window *window = _data.window;
     SDL_VideoData *videodata = ((__bridge SDL_WindowData *) window->driverdata).videodata;
 
+    // TODO: Re-enable this after configure.ac works for enabling objc exceptions
     /* if this a MacBook trackpad, we'll make input look like a synthesized
        event. This is backwards from reality, but better matches user
        expectations. You can make it look like a generic touch device instead
        with the SDL_HINT_TRACKPAD_IS_TOUCH_ONLY hint. */
     BOOL istrackpad = NO;
-    if (!videodata.trackpad_is_touch_only) {
-        @try {
+//     if (!videodata.trackpad_is_touch_only) {
+//         @try {
             istrackpad = ([theEvent subtype] == NSEventSubtypeMouseEvent);
-        }
-        @catch (NSException *e) {
-            /* if NSEvent type doesn't have subtype, such as NSEventTypeBeginGesture on
-             * macOS 10.5 to 10.10, then NSInternalInconsistencyException is thrown.
-             * This still prints a message to terminal so catching it's not an ideal solution.
-             *
-             * *** Assertion failure in -[NSEvent subtype]
-             */
-        }
-    }
+//         }
+//         @catch (NSException *e) {
+//             /* if NSEvent type doesn't have subtype, such as NSEventTypeBeginGesture on
+//              * macOS 10.5 to 10.10, then NSInternalInconsistencyException is thrown.
+//              * This still prints a message to terminal so catching it's not an ideal solution.
+//              *
+//              * *** Assertion failure in -[NSEvent subtype]
+//              */
+//         }
+//     }
     return istrackpad;
 }
 
 - (void)touchesBeganWithEvent:(NSEvent *) theEvent
 {
+#if MAC_OS_X_VERSION_MAX_ALLOWED > 1070
     NSSet *touches;
     SDL_TouchID touchID;
     int existingTouchCount;
@@ -1443,23 +1491,31 @@ Cocoa_SendMouseButtonClicks(SDL_Mouse * mouse, NSEvent *theEvent, SDL_Window * w
 
     DLog("Began Fingers: %lu .. existing: %d", (unsigned long)[touches count], existingTouchCount);
     [self handleTouches:NSTouchPhaseBegan withEvent:theEvent];
+#endif
 }
 
 - (void)touchesMovedWithEvent:(NSEvent *) theEvent
 {
+#if MAC_OS_X_VERSION_MAX_ALLOWED > 1070
     [self handleTouches:NSTouchPhaseMoved withEvent:theEvent];
+#endif
 }
 
 - (void)touchesEndedWithEvent:(NSEvent *) theEvent
 {
+#if MAC_OS_X_VERSION_MAX_ALLOWED > 1070
     [self handleTouches:NSTouchPhaseEnded withEvent:theEvent];
+#endif
 }
 
 - (void)touchesCancelledWithEvent:(NSEvent *) theEvent
 {
+#if MAC_OS_X_VERSION_MAX_ALLOWED > 1070
     [self handleTouches:NSTouchPhaseCancelled withEvent:theEvent];
+#endif
 }
 
+#if MAC_OS_X_VERSION_MAX_ALLOWED > 1070
 - (void)handleTouches:(NSTouchPhase) phase withEvent:(NSEvent *) theEvent
 {
     NSSet *touches = [theEvent touchesMatchingPhase:phase inView:nil];
@@ -1519,6 +1575,7 @@ Cocoa_SendMouseButtonClicks(SDL_Mouse * mouse, NSEvent *theEvent, SDL_Window * w
         }
     }
 }
+#endif
 
 @end
 
@@ -1556,9 +1613,12 @@ Cocoa_SendMouseButtonClicks(SDL_Mouse * mouse, NSEvent *theEvent, SDL_Window * w
     if ([NSGraphicsContext currentContext]) {
         [[NSColor blackColor] setFill];
         NSRectFill(dirtyRect);
-    } else if (self.layer) {
+    } 
+    #if MAC_OS_X_VERSION_MAX_ALLOWED >= 1070 /* Added in the 10.7 SDK */
+    else if (self.layer) {
         self.layer.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
     }
+    #endif
 
     SDL_SendWindowEvent(_sdlWindow, SDL_WINDOWEVENT_EXPOSED, 0, 0);
 }
@@ -1574,7 +1634,9 @@ Cocoa_SendMouseButtonClicks(SDL_Mouse * mouse, NSEvent *theEvent, SDL_Window * w
     /* Force the graphics context to clear to black so we don't get a flash of
        white until the app is ready to draw. In practice on modern macOS, this
        only gets called for window creation and other extraordinary events. */
+    #if MAC_OS_X_VERSION_MAX_ALLOWED >= 1070 /* Added in the 10.7 SDK */
     self.layer.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
+    #endif
     ScheduleContextUpdates((__bridge SDL_WindowData *) _sdlWindow->driverdata);
     SDL_SendWindowEvent(_sdlWindow, SDL_WINDOWEVENT_EXPOSED, 0, 0);
 }
@@ -1619,8 +1681,8 @@ Cocoa_SendMouseButtonClicks(SDL_Mouse * mouse, NSEvent *theEvent, SDL_Window * w
 
 static int
 SetupWindowData(_THIS, SDL_Window * window, NSWindow *nswindow, NSView *nsview, SDL_bool created)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     SDL_VideoData *videodata = (__bridge SDL_VideoData *) _this->driverdata;
     SDL_WindowData *data;
 
@@ -1707,14 +1769,15 @@ SetupWindowData(_THIS, SDL_Window * window, NSWindow *nswindow, NSView *nsview, 
     [nswindow setOneShot:NO];
 
     /* All done! */
-    window->driverdata = (void *)CFBridgingRetain(data);
+    window->driverdata = (void *)[data retain];
+    [pool drain];
     return 0;
-}}
+}
 
 int
 Cocoa_CreateWindow(_THIS, SDL_Window * window)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     SDL_VideoData *videodata = (__bridge SDL_VideoData *) _this->driverdata;
     NSWindow *nswindow;
     SDL_VideoDisplay *display = SDL_GetDisplayForWindow(window);
@@ -1747,15 +1810,18 @@ Cocoa_CreateWindow(_THIS, SDL_Window * window)
             rect.origin.y -= screenRect.origin.y;
         }
     }
-
-    @try {
+    
+    // TODO: Re-enable this after configure.ac works for enabling objc exceptions
+//     @try {
         nswindow = [[SDLWindow alloc] initWithContentRect:rect styleMask:style backing:NSBackingStoreBuffered defer:NO screen:screen];
-    }
-    @catch (NSException *e) {
-        return SDL_SetError("%s", [[e reason] UTF8String]);
-    }
+//     }
+//     @catch (NSException *e) {
+//         return SDL_SetError("%s", [[e reason] UTF8String]);
+//     }
 
+#if MAC_OS_X_VERSION_MAX_ALLOWED >= 1060 /* Added in the 10.6 SDK */
     [nswindow setColorSpace:[NSColorSpace sRGBColorSpace]];
+#endif
 
 #if MAC_OS_X_VERSION_MAX_ALLOWED >= 101200 /* Added in the 10.12.0 SDK. */
     /* By default, don't allow users to make our window tabbed in 10.12 or later */
@@ -1768,7 +1834,11 @@ Cocoa_CreateWindow(_THIS, SDL_Window * window)
         /* we put FULLSCREEN_DESKTOP windows in their own Space, without a toggle button or menubar, later */
         if (window->flags & SDL_WINDOW_RESIZABLE) {
             /* resizable windows are Spaces-friendly: they get the "go fullscreen" toggle button on their titlebar. */
+            #if MAC_OS_X_VERSION_MAX_ALLOWED > 1070
             [nswindow setCollectionBehavior:NSWindowCollectionBehaviorFullScreenPrimary];
+            #else
+            [nswindow setCollectionBehavior:NSWindowCollectionBehaviorDefault];
+            #endif
         }
     }
 
@@ -1786,10 +1856,12 @@ Cocoa_CreateWindow(_THIS, SDL_Window * window)
     #pragma clang diagnostic push
     #pragma clang diagnostic ignored "-Wdeprecated-declarations"
     #endif
+    #if MAC_OS_X_VERSION_MAX_ALLOWED >= 1070 /* Added in the 10.7 SDK */
     /* Note: as of the macOS 10.15 SDK, this defaults to YES instead of NO when
      * the NSHighResolutionCapable boolean is set in Info.plist. */
     highdpi = (window->flags & SDL_WINDOW_ALLOW_HIGHDPI) != 0;
     [contentView setWantsBestResolutionOpenGLSurface:highdpi];
+    #endif
     #ifdef __clang__
     #pragma clang diagnostic pop
     #endif
@@ -1826,13 +1898,14 @@ Cocoa_CreateWindow(_THIS, SDL_Window * window)
 #endif /* SDL_VIDEO_OPENGL_EGL */
     }
 #endif /* SDL_VIDEO_OPENGL_ES2 */
+    [pool drain];
     return 0;
-}}
+}
 
 int
 Cocoa_CreateWindowFrom(_THIS, SDL_Window * window, const void *data)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     NSView* nsview = nil;
     NSWindow *nswindow = nil;
     NSString *title;
@@ -1861,40 +1934,45 @@ Cocoa_CreateWindowFrom(_THIS, SDL_Window * window, const void *data)
     #endif
     /* Note: as of the macOS 10.15 SDK, this defaults to YES instead of NO when
      * the NSHighResolutionCapable boolean is set in Info.plist. */
+    #if MAC_OS_X_VERSION_MAX_ALLOWED >= 1070 /* Added in the 10.7 SDK */
     highdpi = (window->flags & SDL_WINDOW_ALLOW_HIGHDPI) != 0;
     [nsview setWantsBestResolutionOpenGLSurface:highdpi];
+    #endif
     #ifdef __clang__
     #pragma clang diagnostic pop
     #endif
 
+    [pool drain];
     return SetupWindowData(_this, window, nswindow, nsview, SDL_FALSE);
-}}
+}
 
 void
 Cocoa_SetWindowTitle(_THIS, SDL_Window * window)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     const char *title = window->title ? window->title : "";
     NSWindow *nswindow = ((__bridge SDL_WindowData *) window->driverdata).nswindow;
     NSString *string = [[NSString alloc] initWithUTF8String:title];
     [nswindow setTitle:string];
-}}
+    [pool drain];
+}
 
 void
 Cocoa_SetWindowIcon(_THIS, SDL_Window * window, SDL_Surface * icon)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     NSImage *nsimage = Cocoa_CreateImage(icon);
 
     if (nsimage) {
         [NSApp setApplicationIconImage:nsimage];
     }
-}}
+    [pool drain];
+}
 
 void
 Cocoa_SetWindowPosition(_THIS, SDL_Window * window)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     SDL_WindowData *windata = (__bridge SDL_WindowData *) window->driverdata;
     NSWindow *nswindow = windata.nswindow;
     NSRect rect;
@@ -1912,12 +1990,13 @@ Cocoa_SetWindowPosition(_THIS, SDL_Window * window)
     s_moveHack = moveHack;
 
     ScheduleContextUpdates(windata);
-}}
+    [pool drain];
+}
 
 void
 Cocoa_SetWindowSize(_THIS, SDL_Window * window)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     SDL_WindowData *windata = (__bridge SDL_WindowData *) window->driverdata;
     NSWindow *nswindow = windata.nswindow;
     NSRect rect;
@@ -1939,12 +2018,13 @@ Cocoa_SetWindowSize(_THIS, SDL_Window * window)
     s_moveHack = moveHack;
 
     ScheduleContextUpdates(windata);
-}}
+    [pool drain];
+}
 
 void
 Cocoa_SetWindowMinimumSize(_THIS, SDL_Window * window)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     SDL_WindowData *windata = (__bridge SDL_WindowData *) window->driverdata;
 
     NSSize minSize;
@@ -1952,12 +2032,13 @@ Cocoa_SetWindowMinimumSize(_THIS, SDL_Window * window)
     minSize.height = window->min_h;
 
     [windata.nswindow setContentMinSize:minSize];
-}}
+    [pool drain];
+}
 
 void
 Cocoa_SetWindowMaximumSize(_THIS, SDL_Window * window)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     SDL_WindowData *windata = (__bridge SDL_WindowData *) window->driverdata;
 
     NSSize maxSize;
@@ -1965,30 +2046,33 @@ Cocoa_SetWindowMaximumSize(_THIS, SDL_Window * window)
     maxSize.height = window->max_h;
 
     [windata.nswindow setContentMaxSize:maxSize];
-}}
+    [pool drain];
+}
 
 void
 Cocoa_GetWindowSizeInPixels(_THIS, SDL_Window * window, int *w, int *h)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     SDL_WindowData *windata = (__bridge SDL_WindowData *) window->driverdata;
     NSView *contentView = windata.sdlContentView;
     NSRect viewport = [contentView bounds];
 
+    // TODO: Figure out how to disable SDL_WINDOW_ALLOW_HIGHDPI
     if (window->flags & SDL_WINDOW_ALLOW_HIGHDPI) {
         /* This gives us the correct viewport for a Retina-enabled view. */
-        viewport = [contentView convertRectToBacking:viewport];
+        // viewport = [contentView convertRectToBacking:viewport];
     }
 
     *w = viewport.size.width;
     *h = viewport.size.height;
-}}
+    [pool drain];
+}
 
 
 void
 Cocoa_ShowWindow(_THIS, SDL_Window * window)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     SDL_WindowData *windowData = ((__bridge SDL_WindowData *) window->driverdata);
     NSWindow *nswindow = windowData.nswindow;
 
@@ -1997,21 +2081,23 @@ Cocoa_ShowWindow(_THIS, SDL_Window * window)
         [nswindow makeKeyAndOrderFront:nil];
         [windowData.listener resumeVisibleObservation];
     }
-}}
+    [pool drain];
+}
 
 void
 Cocoa_HideWindow(_THIS, SDL_Window * window)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     NSWindow *nswindow = ((__bridge SDL_WindowData *) window->driverdata).nswindow;
 
     [nswindow orderOut:nil];
-}}
+    [pool drain];
+}
 
 void
 Cocoa_RaiseWindow(_THIS, SDL_Window * window)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     SDL_WindowData *windowData = ((__bridge SDL_WindowData *) window->driverdata);
     NSWindow *nswindow = windowData.nswindow;
 
@@ -2024,24 +2110,26 @@ Cocoa_RaiseWindow(_THIS, SDL_Window * window)
         [nswindow makeKeyAndOrderFront:nil];
     }
     [windowData.listener resumeVisibleObservation];
-}}
+    [pool drain];
+}
 
 void
 Cocoa_MaximizeWindow(_THIS, SDL_Window * window)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     SDL_WindowData *windata = (__bridge SDL_WindowData *) window->driverdata;
     NSWindow *nswindow = windata.nswindow;
 
     [nswindow zoom:nil];
 
     ScheduleContextUpdates(windata);
-}}
+    [pool drain];
+}
 
 void
 Cocoa_MinimizeWindow(_THIS, SDL_Window * window)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     SDL_WindowData *data = (__bridge SDL_WindowData *) window->driverdata;
     NSWindow *nswindow = data.nswindow;
     if ([data.listener isInFullscreenSpaceTransition]) {
@@ -2049,12 +2137,13 @@ Cocoa_MinimizeWindow(_THIS, SDL_Window * window)
     } else {
         [nswindow miniaturize:nil];
     }
-}}
+    [pool drain];
+}
 
 void
 Cocoa_RestoreWindow(_THIS, SDL_Window * window)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     NSWindow *nswindow = ((__bridge SDL_WindowData *) window->driverdata).nswindow;
 
     if ([nswindow isMiniaturized]) {
@@ -2062,60 +2151,65 @@ Cocoa_RestoreWindow(_THIS, SDL_Window * window)
     } else if ((window->flags & SDL_WINDOW_RESIZABLE) && [nswindow isZoomed]) {
         [nswindow zoom:nil];
     }
-}}
+    [pool drain];
+}
 
 void
 Cocoa_SetWindowBordered(_THIS, SDL_Window * window, SDL_bool bordered)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     if (SetWindowStyle(window, GetWindowStyle(window))) {
         if (bordered) {
             Cocoa_SetWindowTitle(_this, window);  /* this got blanked out. */
         }
     }
-}}
+    [pool drain];
+}
 
 void
 Cocoa_SetWindowResizable(_THIS, SDL_Window * window, SDL_bool resizable)
-{ @autoreleasepool
 {
     /* Don't set this if we're in a space!
      * The window will get permanently stuck if resizable is false.
      * -flibit
      */
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     SDL_WindowData *data = (__bridge SDL_WindowData *) window->driverdata;
     Cocoa_WindowListener *listener = data.listener;
     NSWindow *nswindow = data.nswindow;
     SDL_VideoData *videodata = data.videodata;
+    NSWindowCollectionBehavior newbehavior = NSWindowCollectionBehaviorDefault;
     if (![listener isInFullscreenSpace]) {
         SetWindowStyle(window, GetWindowStyle(window));
     }
     if (videodata.allow_spaces) {
-        if (resizable) {
-            /* resizable windows are Spaces-friendly: they get the "go fullscreen" toggle button on their titlebar. */
-            [nswindow setCollectionBehavior:NSWindowCollectionBehaviorFullScreenPrimary];
-        } else {
-            [nswindow setCollectionBehavior:NSWindowCollectionBehaviorManaged];
-        }
+        #if MAC_OS_X_VERSION_MAX_ALLOWED >= 1070 /* Added in the 10.7 SDK */
+        /* resizable windows are Spaces-friendly: they get the "go fullscreen" toggle button on their titlebar. */
+        newbehavior = (resizable) ? NSWindowCollectionBehaviorFullScreenPrimary : NSWindowCollectionBehaviorManaged;
+        #endif
+        [nswindow setCollectionBehavior:newbehavior];
     }
-}}
+    [pool drain];
+}
 
 void
 Cocoa_SetWindowAlwaysOnTop(_THIS, SDL_Window * window, SDL_bool on_top)
-{ @autoreleasepool
     {
+        NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
         NSWindow *nswindow = ((__bridge SDL_WindowData *) window->driverdata).nswindow;
         if (on_top) {
             [nswindow setLevel:NSFloatingWindowLevel];
         } else {
             [nswindow setLevel:kCGNormalWindowLevel];
         }
-    }}
+        [pool drain];
+    }
 
 void
 Cocoa_SetWindowFullscreen(_THIS, SDL_Window * window, SDL_VideoDisplay * display, SDL_bool fullscreen)
-{ @autoreleasepool
 {
+#if MAC_OS_X_VERSION_MAX_ALLOWED >= 1070 /* Added in the 10.7 SDK */
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     SDL_WindowData *data = (__bridge SDL_WindowData *) window->driverdata;
     NSWindow *nswindow = data.nswindow;
     NSRect rect;
@@ -2199,12 +2293,14 @@ Cocoa_SetWindowFullscreen(_THIS, SDL_Window * window, SDL_VideoDisplay * display
     }
 
     ScheduleContextUpdates(data);
-}}
+    [pool drain];
+#endif
+}
 
 int
 Cocoa_SetWindowGammaRamp(_THIS, SDL_Window * window, const Uint16 * ramp)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     SDL_VideoDisplay *display = SDL_GetDisplayForWindow(window);
     CGDirectDisplayID display_id = ((SDL_DisplayData *)display->driverdata)->display;
     const uint32_t tableSize = 256;
@@ -2225,13 +2321,14 @@ Cocoa_SetWindowGammaRamp(_THIS, SDL_Window * window, const Uint16 * ramp)
                                     redTable, greenTable, blueTable) != CGDisplayNoErr) {
         return SDL_SetError("CGSetDisplayTransferByTable()");
     }
+    [pool drain];
     return 0;
-}}
+}
 
 void*
 Cocoa_GetWindowICCProfile(_THIS, SDL_Window * window, size_t * size)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     SDL_WindowData *data = (__bridge SDL_WindowData *) window->driverdata;
     NSWindow *nswindow = data.nswindow;
     NSScreen *screen = [nswindow screen];
@@ -2240,35 +2337,42 @@ Cocoa_GetWindowICCProfile(_THIS, SDL_Window * window, size_t * size)
 
     if (screen == nil) {
         SDL_SetError("Could not get screen of window.");
+        [pool drain];
         return NULL;
     }
 
+#if MAC_OS_X_VERSION_MAX_ALLOWED >= 1060 /* Added in the 10.6 SDK */
     if ([screen colorSpace] == nil) {
         SDL_SetError("Could not get colorspace information of screen.");
+        [pool drain];
         return NULL;
     }
 
     iccProfileData = [[screen colorSpace] ICCProfileData];
     if (iccProfileData == nil) {
         SDL_SetError("Could not get ICC profile data.");
+        [pool drain];
         return NULL;
     }
+#endif
 
     retIccProfileData = SDL_malloc([iccProfileData length]);
     if (!retIccProfileData) {
         SDL_OutOfMemory();
+        [pool drain];
         return NULL;
     }
 
     [iccProfileData getBytes:retIccProfileData length:[iccProfileData length]];
     *size = [iccProfileData length];
+    [pool drain];
     return retIccProfileData;
-}}
+}
 
 int
 Cocoa_GetWindowDisplayIndex(_THIS, SDL_Window * window)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     NSScreen *screen;
     SDL_WindowData *data = (__bridge SDL_WindowData *) window->driverdata;
 
@@ -2292,6 +2396,7 @@ Cocoa_GetWindowDisplayIndex(_THIS, SDL_Window * window)
         for (i = 0; i < _this->num_displays; i++) {
             SDL_DisplayData *displaydata = (SDL_DisplayData *)_this->displays[i].driverdata;
             if (displaydata != NULL && displaydata->display == displayid) {
+                [pool drain];
                 return i;
             }
         }
@@ -2301,8 +2406,9 @@ Cocoa_GetWindowDisplayIndex(_THIS, SDL_Window * window)
      * index for a window. The higher level GetWindowDisplayIndex code will fall
      * back to a generic position-based query if the backend implementation
      * fails. */
+    [pool drain];
     return SDL_SetError("Couldn't find the display where the window is located.");
-}}
+}
 
 int
 Cocoa_GetWindowGammaRamp(_THIS, SDL_Window * window, Uint16 * ramp)
@@ -2336,8 +2442,8 @@ Cocoa_SetWindowMouseRect(_THIS, SDL_Window * window)
 
 void
 Cocoa_SetWindowMouseGrab(_THIS, SDL_Window * window, SDL_bool grabbed)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     SDL_WindowData *data = (__bridge SDL_WindowData *) window->driverdata;
 
     Cocoa_UpdateClipCursor(window);
@@ -2354,13 +2460,14 @@ Cocoa_SetWindowMouseGrab(_THIS, SDL_Window * window, SDL_bool grabbed)
             [data.nswindow setLevel:kCGNormalWindowLevel];
         }
     }
-}}
+    [pool drain];
+}
 
 void
 Cocoa_DestroyWindow(_THIS, SDL_Window * window)
-{ @autoreleasepool
 {
-    SDL_WindowData *data = (SDL_WindowData *) CFBridgingRelease(window->driverdata);
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    SDL_WindowData *data = (SDL_WindowData *)window->driverdata;
 
     if (data) {
         NSArray *contexts;
@@ -2386,48 +2493,54 @@ Cocoa_DestroyWindow(_THIS, SDL_Window * window)
         #endif /* SDL_VIDEO_OPENGL */
 
         if (window->shaper) {
-            CFBridgingRelease(window->shaper->driverdata);
+            id shaperDriver = (id)window->shaper->driverdata;
+            [shaperDriver autorelease];   // cast void* to id
             SDL_free(window->shaper);
             window->shaper = NULL;
         }
     }
     window->driverdata = NULL;
-}}
+    [pool drain];
+}
 
 SDL_bool
 Cocoa_GetWindowWMInfo(_THIS, SDL_Window * window, SDL_SysWMinfo * info)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     NSWindow *nswindow = ((__bridge SDL_WindowData *) window->driverdata).nswindow;
 
     if (info->version.major <= SDL_MAJOR_VERSION) {
         info->subsystem = SDL_SYSWM_COCOA;
         info->info.cocoa.window = nswindow;
+        [pool drain];
         return SDL_TRUE;
     } else {
         SDL_SetError("Application not compiled with SDL %d",
                      SDL_MAJOR_VERSION);
+        [pool drain];
         return SDL_FALSE;
     }
-}}
+}
 
 SDL_bool
 Cocoa_IsWindowInFullscreenSpace(SDL_Window * window)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     SDL_WindowData *data = (__bridge SDL_WindowData *) window->driverdata;
 
     if ([data.listener isInFullscreenSpace]) {
+        [pool drain];
         return SDL_TRUE;
     } else {
+        [pool drain];
         return SDL_FALSE;
     }
-}}
+}
 
 SDL_bool
 Cocoa_SetWindowFullscreenSpace(SDL_Window * window, SDL_bool state)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     SDL_bool succeeded = SDL_FALSE;
     SDL_WindowData *data = (__bridge SDL_WindowData *) window->driverdata;
 
@@ -2464,8 +2577,9 @@ Cocoa_SetWindowFullscreenSpace(SDL_Window * window, SDL_bool state)
     }
     data.inWindowFullscreenTransition = SDL_FALSE;
 
+    [pool drain];
     return succeeded;
-}}
+}
 
 int
 Cocoa_SetWindowHitTest(SDL_Window * window, SDL_bool enabled)
@@ -2475,20 +2589,21 @@ Cocoa_SetWindowHitTest(SDL_Window * window, SDL_bool enabled)
 
 void
 Cocoa_AcceptDragAndDrop(SDL_Window * window, SDL_bool accept)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     SDL_WindowData *data = (__bridge SDL_WindowData *) window->driverdata;
     if (accept) {
         [data.nswindow registerForDraggedTypes:[NSArray arrayWithObject:(NSString *)kUTTypeFileURL]];
     } else {
         [data.nswindow unregisterDraggedTypes];
     }
-}}
+    [pool drain];
+}
 
 int
 Cocoa_FlashWindow(_THIS, SDL_Window *window, SDL_FlashOperation operation)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     /* Note that this is app-wide and not window-specific! */
     SDL_WindowData *data = (__bridge SDL_WindowData *) window->driverdata;
 
@@ -2510,17 +2625,19 @@ Cocoa_FlashWindow(_THIS, SDL_Window *window, SDL_FlashOperation operation)
     default:
         return SDL_Unsupported();
     }
+    [pool drain];
     return 0;
-}}
+}
 
 int
 Cocoa_SetWindowOpacity(_THIS, SDL_Window * window, float opacity)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     SDL_WindowData *data = (__bridge SDL_WindowData *) window->driverdata;
     [data.nswindow setAlphaValue:opacity];
+    [pool drain];
     return 0;
-}}
+}
 
 #endif /* SDL_VIDEO_DRIVER_COCOA */
 

@@ -149,20 +149,30 @@ Cocoa_ShowMessageBoxImpl(const SDL_MessageBoxData *messageboxdata, int *buttonid
     }
 }
 
+#ifndef __block
+#define __block
+#endif
+
 /* Display a Cocoa message box */
 int
 Cocoa_ShowMessageBox(const SDL_MessageBoxData *messageboxdata, int *buttonid)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     __block int returnValue = 0;
 
     if ([NSThread isMainThread]) {
         Cocoa_ShowMessageBoxImpl(messageboxdata, buttonid, &returnValue);
     } else {
+#if MAC_OS_X_VERSION_MAX_ALLOWED >= 1070
         dispatch_sync(dispatch_get_main_queue(), ^{ Cocoa_ShowMessageBoxImpl(messageboxdata, buttonid, &returnValue); });
+#else
+        NSLog(@"Unable to show messagebox because not on main thread");
+#endif
     }
+
+    [pool drain];
     return returnValue;
-}}
+}
 
 #endif /* SDL_VIDEO_DRIVER_COCOA */
 

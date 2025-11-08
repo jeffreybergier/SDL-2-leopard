@@ -43,6 +43,17 @@
 - (void)setInputRect:(const SDL_Rect *)rect;
 @end
 
+static inline NSRect HACK_ConvertRectToScreenCompat(NSWindow *window, NSRect rect) {
+#if MAC_OS_X_VERSION_MIN_REQUIRED >= 1070
+    return [window convertRectToScreen:rect];
+#else
+    NSRect frame = [window frame];
+    rect.origin.x += frame.origin.x;
+    rect.origin.y += frame.origin.y;
+    return rect;
+#endif
+}
+
 @implementation SDLTranslatorResponder
 
 - (void)setInputRect:(const SDL_Rect *)rect
@@ -132,7 +143,7 @@
 - (NSRect)firstRectForCharacterRange:(NSRange)aRange actualRange:(NSRangePointer)actualRange
 {
     NSWindow *window = [self window];
-    NSRect contentRect = [window contentRectForFrameRect:[window frame]];
+    NSRect contentRect = HACK_ConvertRectToScreenCompat(window, [window frame]);
     float windowHeight = contentRect.size.height;
     NSRect rect = NSMakeRect(_inputRect.x, windowHeight - _inputRect.y - _inputRect.h,
                              _inputRect.w, _inputRect.h);
@@ -145,7 +156,7 @@
             aRange.location, aRange.length, windowHeight,
             NSStringFromRect(rect));
 
-    rect = [window convertRectToScreen:rect];
+    rect = HACK_ConvertRectToScreenCompat(window, rect);
 
     return rect;
 }
@@ -317,14 +328,14 @@ Cocoa_InitKeyboard(_THIS)
     SDL_SetScancodeName(SDL_SCANCODE_RALT, "Right Option");
     SDL_SetScancodeName(SDL_SCANCODE_RGUI, "Right Command");
 
-    data.modifierFlags = (unsigned int)[NSEvent modifierFlags];
+    data.modifierFlags = (unsigned int)[[NSApp currentEvent] modifierFlags];
     SDL_ToggleModState(KMOD_CAPS, (data.modifierFlags & NSEventModifierFlagCapsLock) != 0);
 }
 
 void
 Cocoa_StartTextInput(_THIS)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     NSView *parentView;
     SDL_VideoData *data = (__bridge SDL_VideoData *) _this->driverdata;
     SDL_Window *window = SDL_GetKeyboardFocus();
@@ -351,19 +362,21 @@ Cocoa_StartTextInput(_THIS)
         [parentView addSubview: data.fieldEdit];
         [nswindow makeFirstResponder: data.fieldEdit];
     }
-}}
+    [pool drain];
+}
 
 void
 Cocoa_StopTextInput(_THIS)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     SDL_VideoData *data = (__bridge SDL_VideoData *) _this->driverdata;
 
     if (data && data.fieldEdit) {
         [data.fieldEdit removeFromSuperview];
         data.fieldEdit = nil;
     }
-}}
+    [pool drain];
+}
 
 void
 Cocoa_SetTextInputRect(_THIS, const SDL_Rect *rect)
@@ -406,7 +419,7 @@ Cocoa_HandleKeyEvent(_THIS, NSEvent *event)
     }
 
     switch ([event type]) {
-    case NSEventTypeKeyDown:
+    case NSKeyDown:
         if (![event isARepeat]) {
             /* See if we need to rebuild the keyboard layout */
             UpdateKeymap(data, SDL_TRUE);
@@ -430,10 +443,10 @@ Cocoa_HandleKeyEvent(_THIS, NSEvent *event)
 #endif
         }
         break;
-    case NSEventTypeKeyUp:
+    case NSKeyUp:
         SDL_SendKeyboardKey(SDL_RELEASED, code);
         break;
-    case NSEventTypeFlagsChanged:
+    case NSFlagsChanged:
         HandleModifiers(_this, code, (unsigned int)[event modifierFlags]);
         break;
     default: /* just to avoid compiler warnings */

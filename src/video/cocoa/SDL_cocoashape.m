@@ -27,22 +27,62 @@
 #include "SDL_cocoashape.h"
 #include "../SDL_sysvideo.h"
 
+// Hack for 10.5, 10.6 (no ARC)
+// TODO: Move this to SDL_internal
+#ifndef CFBridgingRetain
+#define CFBridgingRetain(obj) [(obj) retain]
+#endif
+
+#ifndef CFBridgingRelease
+#define CFBridgingRelease(obj) [(obj) release]
+#endif
+
 @implementation SDL_ShapeData
+
+@synthesize context;
+@synthesize saved;
+@synthesize shape;
+
+- (void)dealloc
+{
+    [context release];
+    [super dealloc];
+}
+
 @end
 
-@interface SDL_CocoaClosure : NSObject
-    @property (nonatomic) NSView* view;
-    @property (nonatomic) NSBezierPath* path;
-    @property (nonatomic) SDL_Window* window;
+@interface SDL_CocoaClosure : NSObject {
+    NSView *_view;
+    NSBezierPath *_path;
+    SDL_Window *_window;
+}
+
+@property (nonatomic, retain) NSView *view;
+@property (nonatomic, retain) NSBezierPath *path;
+// SDL_Window is a C struct, not an Objective-C object — use assign, not retain
+@property (nonatomic, assign) SDL_Window *window;
+
 @end
 
 @implementation SDL_CocoaClosure
+
+@synthesize view = _view;
+@synthesize path = _path;
+@synthesize window = _window;
+
+- (void)dealloc
+{
+    [_view release];
+    [_path release];
+    [super dealloc];
+}
+
 @end
 
 SDL_WindowShaper*
 Cocoa_CreateShaper(SDL_Window* window)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     SDL_WindowShaper* result;
     SDL_ShapeData* data;
     int resized_properly;
@@ -55,8 +95,9 @@ Cocoa_CreateShaper(SDL_Window* window)
     }
 
     [windata.nswindow setOpaque:NO];
-
+#if MAC_OS_X_VERSION_MAX_ALLOWED >= 1060
     [windata.nswindow setStyleMask:NSWindowStyleMaskBorderless];
+#endif
 
     result->window = window;
     result->mode.mode = ShapeModeDefault;
@@ -74,8 +115,9 @@ Cocoa_CreateShaper(SDL_Window* window)
 
     resized_properly = Cocoa_ResizeWindowShape(window);
     SDL_assert(resized_properly == 0);
+    [pool drain];
     return result;
-}}
+}
 
 void
 ConvertRects(SDL_ShapeTree* tree, void* closure)
@@ -89,8 +131,8 @@ ConvertRects(SDL_ShapeTree* tree, void* closure)
 
 int
 Cocoa_SetWindowShape(SDL_WindowShaper *shaper, SDL_Surface *shape, SDL_WindowShapeMode *shape_mode)
-{ @autoreleasepool
 {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     SDL_ShapeData* data = (__bridge SDL_ShapeData*)shaper->driverdata;
     SDL_WindowData* windata = (__bridge SDL_WindowData*)shaper->window->driverdata;
     SDL_CocoaClosure* closure;
@@ -115,16 +157,19 @@ Cocoa_SetWindowShape(SDL_WindowShaper *shaper, SDL_Surface *shape, SDL_WindowSha
     SDL_TraverseShapeTree(data.shape, &ConvertRects, (__bridge void*)closure);
     [closure.path addClip];
 
+    [pool drain];
     return 0;
-}}
+}
 
 int
 Cocoa_ResizeWindowShape(SDL_Window *window)
-{ @autoreleasepool {
+{
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     SDL_ShapeData* data = (__bridge SDL_ShapeData*)window->shaper->driverdata;
     SDL_assert(data != NULL);
+    [pool drain];
     return 0;
-}}
+}
 
 #endif /* SDL_VIDEO_DRIVER_COCOA */
 

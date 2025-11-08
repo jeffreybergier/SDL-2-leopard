@@ -174,6 +174,15 @@ if test "x$EXTRA_LDFLAGS" != x; then
     LDFLAGS="$LDFLAGS $EXTRA_LDFLAGS"
 fi
 
+dnl TODO: Check this flag works
+dnl Enable Objective-C exception support for Cocoa .m files
+if test "x$OBJCFLAGS" = x; then
+    OBJCFLAGS="$CFLAGS -fobjc-exceptions"
+else
+    OBJCFLAGS="$OBJCFLAGS -fobjc-exceptions"
+fi
+AC_SUBST(OBJCFLAGS)
+
 dnl set this to use on systems that use lib64 instead of lib
 base_libdir=`echo \${libdir} | sed 's/.*\/\(.*\)/\1/; q'`
 
@@ -361,7 +370,7 @@ dnl Checks for library functions.
     AC_CHECK_MEMBER(struct sigaction.sa_sigaction,[AC_DEFINE([HAVE_SA_SIGACTION], 1, [ ])], ,[#include <signal.h>])
 
 dnl Check for additional non-standard headers
-    AC_CHECK_HEADERS(libunwind.h)
+dnl AC_CHECK_HEADERS(libunwind.h)
 fi
 
 dnl AC_CHECK_SIZEOF(void*)
