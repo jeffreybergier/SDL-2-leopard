@@ -7,8 +7,8 @@
 DEVELOPER="`xcode-select -print-path`/Platforms/MacOSX.platform/Developer"
 
 # Intel 64-bit compiler flags (10.9 runtime compatibility)
-CLANG_COMPILE_X64="clang -arch x86_64 -mmacosx-version-min=10.9 \
--DMAC_OS_X_VERSION_MIN_REQUIRED=1070 \
+CLANG_COMPILE_X64="clang -arch x86_64 -mmacosx-version-min=10.5 \
+-DMAC_OS_X_VERSION_MIN_REQUIRED=1050 \
 -I/usr/local/include"
 
 CLANG_LINK_X64="-mmacosx-version-min=10.9"

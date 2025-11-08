@@ -58,8 +58,8 @@ SDL_bool SDL_GetPowerInfo_UIKit(SDL_PowerState *state, int *seconds, int *percen
     *state = SDL_POWERSTATE_NO_BATTERY;
     *seconds = -1;
     *percent = -1;
-#else  /* TARGET_OS_TV */
-    @autoreleasepool {
+#else /* TARGET_OS_TV */
+        NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
         UIDevice *uidev = [UIDevice currentDevice];
 
         if (!SDL_UIKitLastPowerInfoQuery) {
@@ -96,8 +96,9 @@ SDL_bool SDL_GetPowerInfo_UIKit(SDL_PowerState *state, int *seconds, int *percen
         }
 
         const float level = uidev.batteryLevel;
-        *percent = ((level < 0.0f) ? -1 : ((int)((level * 100) + 0.5f)));
-    }
+
+        *percent = ( (level < 0.0f) ? -1 : ((int) ((level * 100) + 0.5f)) );
+        [pool release];
 #endif /* TARGET_OS_TV */
 
     return SDL_TRUE; /* always the definitive answer on iOS. */
