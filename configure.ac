@@ -174,6 +174,15 @@ if test "x$EXTRA_LDFLAGS" != x; then
     LDFLAGS="$LDFLAGS $EXTRA_LDFLAGS"
 fi
 
+dnl TODO: Check this flag works
+dnl Enable Objective-C exception support for Cocoa .m files
+if test "x$OBJCFLAGS" = x; then
+    OBJCFLAGS="$CFLAGS -fobjc-exceptions"
+else
+    OBJCFLAGS="$OBJCFLAGS -fobjc-exceptions"
+fi
+AC_SUBST(OBJCFLAGS)
+
 dnl set this to use on systems that use lib64 instead of lib
 base_libdir=`echo \${libdir} | sed 's/.*\/\(.*\)/\1/; q'`
 
